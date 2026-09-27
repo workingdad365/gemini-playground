@@ -764,6 +764,7 @@ def generate_image_via_interaction(
         "model": model,
         "input": input_items,
         "response_modalities": ["text", "image"],
+        "stream": True,
         # 서버 사이드 상태 지속 저장 (멀티턴 편집 시 previous_interaction_id 참조 보장).
         "store": True,
     }
@@ -782,13 +783,28 @@ def generate_image_via_interaction(
     max_attempts = 3 if is_continuation else 1
     interaction = None
     for attempt in range(max_attempts):
+        interaction_id = None
         try:
-            interaction = client.interactions.create(**body)
+            with client.interactions.create(**body, timeout=15 * 60) as stream:
+                for event in stream:
+                    if event.event_type == "interaction.created":
+                        interaction_id = event.interaction.id
+                        logger.info("Image streaming interaction started: %s", interaction_id)
+                    elif event.event_type == "interaction.completed":
+                        interaction = event.interaction
+                        break
+                    elif event.event_type == "error":
+                        raise RuntimeError(event.error.message)
+            if interaction is None:
+                raise RuntimeError(tr(
+                    f"이미지 생성 스트림이 완료 전에 종료되었습니다. (ID: {interaction_id})",
+                    f"Image generation stream ended before completion. (ID: {interaction_id})",
+                ))
             break
         except Exception as exc:
             message = str(exc)
             transient = "thought_signature" in message
-            if is_continuation and transient and attempt < max_attempts - 1:
+            if is_continuation and transient and not interaction_id and attempt < max_attempts - 1:
                 logger.warning(
                     f"Transient interaction error on edit turn "
                     f"(attempt {attempt + 1}/{max_attempts}), retrying: {message[:120]}"
@@ -796,6 +812,20 @@ def generate_image_via_interaction(
                 time.sleep(1.5 * (attempt + 1))
                 continue
             raise
+
+    interaction_id = getattr(interaction, "id", None)
+    if not interaction_id:
+        raise RuntimeError(tr("이미지 생성 작업 ID를 받지 못했습니다.", "Did not receive an image generation job ID."))
+    status = str(getattr(interaction, "status", "")).lower()
+    if status != "completed":
+        raise RuntimeError(tr(
+            f"이미지 생성 작업이 {status} 상태로 종료되었습니다. (ID: {interaction_id})",
+            f"Image generation job ended with status {status}. (ID: {interaction_id})",
+        ))
+    interaction = call_with_transient_retry(
+        "image interaction result retrieval",
+        lambda: client.interactions.get(id=interaction_id, include_input=False, timeout=15 * 60),
+    )
 
     # 출력 파싱
     text = interaction.output_text or ""
@@ -1422,7 +1452,8 @@ async def text_to_image(
             client = get_genai_client()
 
         logger.info("Calling Interactions API...")
-        interaction_id, image_bytes, mime_type, text_response = generate_image_via_interaction(
+        interaction_id, image_bytes, mime_type, text_response = await asyncio.to_thread(
+            generate_image_via_interaction,
             client,
             model,
             prompt,
@@ -1521,7 +1552,8 @@ async def image_to_image(
             client = get_genai_client()
 
         logger.info("Calling Interactions API...")
-        interaction_id, image_bytes, mime_type, text_response = generate_image_via_interaction(
+        interaction_id, image_bytes, mime_type, text_response = await asyncio.to_thread(
+            generate_image_via_interaction,
             client,
             model,
             prompt,
