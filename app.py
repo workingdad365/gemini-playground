@@ -14,9 +14,10 @@ import webbrowser
 import logging
 import traceback
 import uuid
-from datetime import datetime
+import wave
+from datetime import date, datetime, timezone
 from io import BytesIO
-from typing import Optional
+from typing import Literal, Optional
 from pathlib import Path
 
 import secrets
@@ -28,7 +29,7 @@ from fastapi import FastAPI, File, UploadFile, Form, HTTPException, Request, Res
 from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.datastructures import Headers
 
 from google import genai
@@ -218,11 +219,84 @@ VIDEO_DURATIONS_SECONDS = {
     VEO_LITE_MODEL: 8,
     OMNI_MODEL: 10,
 }
-TTS_MODEL = "gemini-2.5-pro-preview-tts"
-TTS_INPUT_PRICE_PER_MILLION_TOKENS = 1.00
-TTS_OUTPUT_PRICE_PER_MILLION_TOKENS = 20.00
+TTS_MODEL = "gemini-3.8-flash-tts"
+TTS_MODELS = {
+    TTS_MODEL: "Gemini 3.8 Flash TTS",
+    "gemini-3.8-flash-lite-tts": "Gemini 3.8 Flash-Lite TTS",
+}
+TTS_VOICES = {
+    "Zephyr": "Bright", "Puck": "Upbeat", "Charon": "Informative",
+    "Kore": "Firm", "Fenrir": "Excitable", "Leda": "Youthful",
+    "Orus": "Firm", "Aoede": "Breezy", "Callirrhoe": "Easy-going",
+    "Autonoe": "Bright", "Enceladus": "Breathy", "Iapetus": "Clear",
+    "Umbriel": "Easy-going", "Algieba": "Smooth", "Despina": "Smooth",
+    "Erinome": "Clear", "Algenib": "Gravelly", "Rasalgethi": "Informative",
+    "Laomedeia": "Upbeat", "Achernar": "Soft", "Alnilam": "Firm",
+    "Schedar": "Even", "Gacrux": "Mature", "Pulcherrima": "Forward",
+    "Achird": "Friendly", "Zubenelgenubi": "Casual", "Vindemiatrix": "Gentle",
+    "Sadachbia": "Lively", "Sadaltager": "Knowledgeable", "Sulafat": "Warm",
+}
 TTS_AUDIO_TOKENS_PER_SECOND = 25
 PRICING_UPDATED_AT = "2026-08-28"
+
+
+def get_tts_pricing(on_date: Optional[date] = None) -> dict:
+    current_date = on_date or datetime.now(timezone.utc).date()
+    promotional = current_date < date(2027, 1, 1)
+    multiplier = 1 if promotional else 2
+    return {
+        "models": {
+            model: {
+                "input_per_million_tokens": 0.50 * multiplier,
+                "output_per_million_tokens": output_price * multiplier,
+            }
+            for model, output_price in zip(TTS_MODELS, (9.00, 6.00))
+        },
+        "audio_tokens_per_second": TTS_AUDIO_TOKENS_PER_SECOND,
+        "updated_at": "2026-09-24",
+        "effective_from": "2026-09-24" if promotional else "2027-01-01",
+        "effective_until": "2026-12-31" if promotional else None,
+    }
+
+
+class TTSSpeaker(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    speaker: Literal["A", "B"]
+    voice: str = Field(min_length=1, max_length=80)
+
+
+class TTSTurn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    speaker: Literal["A", "B"] = "A"
+    text: str = Field(min_length=1, max_length=16000)
+    style: str = Field(default="", max_length=500)
+
+
+class TTSRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model: Literal["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"] = TTS_MODEL
+    mode: Literal["single", "dialogue"] = "single"
+    speakers: list[TTSSpeaker] = Field(min_length=1, max_length=2)
+    turns: list[TTSTurn] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def validate_script(self):
+        expected = {"A"} if self.mode == "single" else {"A", "B"}
+        speaker_ids = [speaker.speaker for speaker in self.speakers]
+        if len(speaker_ids) != len(expected) or set(speaker_ids) != expected:
+            raise ValueError(tr("모드에 맞는 화자 A/B를 지정해야 합니다.", "Configure speakers A/B for the selected mode."))
+        if any(speaker.voice not in TTS_VOICES for speaker in self.speakers):
+            raise ValueError(tr("지원하지 않는 음성입니다.", "Unsupported voice."))
+        if any(turn.speaker not in expected for turn in self.turns):
+            raise ValueError(tr("대사의 화자가 설정과 일치하지 않습니다.", "Turn speaker does not match the configured speakers."))
+        if self.mode == "dialogue" and {turn.speaker for turn in self.turns} != expected:
+            raise ValueError(tr("두 화자의 대사를 모두 입력해야 합니다.", "Enter lines for both speakers."))
+        if sum(len(turn.text) + len(turn.style) for turn in self.turns) > 24000:
+            raise ValueError(tr("대본과 스타일은 합계 24,000자 이하여야 합니다.", "Script and styles must total at most 24,000 characters."))
+        for turn in self.turns:
+            if "|" in turn.text and (self.mode != "dialogue" or turn.text.count("|") % 2):
+                raise ValueError(tr("맞장구는 두 화자 모드에서 |반응| 형식으로 입력해야 합니다.", "Backchannels require dialogue mode and paired |reaction| delimiters."))
+        return self
 
 
 def get_genai_client() -> genai.Client:
@@ -1265,6 +1339,9 @@ async def get_config():
         "video_omni_model": OMNI_MODEL,
         "video_default_model": VEO_DEFAULT_MODEL,
         "video_model_aliases": VEO_MODELS,
+        "tts_default_model": TTS_MODEL,
+        "tts_model_aliases": TTS_MODELS,
+        "tts_voices": TTS_VOICES,
         "pricing": {
             "image_output": IMAGE_OUTPUT_PRICES,
             "video_per_second": VIDEO_PRICES_PER_SECOND,
@@ -1276,12 +1353,7 @@ async def get_config():
                 "video_output_per_million_tokens": OMNI_VIDEO_OUTPUT_PRICE_PER_MILLION_TOKENS,
                 "tokens_per_second_720p": OMNI_720P_TOKENS_PER_SECOND,
             },
-            "tts": {
-                "model": TTS_MODEL,
-                "input_per_million_tokens": TTS_INPUT_PRICE_PER_MILLION_TOKENS,
-                "output_per_million_tokens": TTS_OUTPUT_PRICE_PER_MILLION_TOKENS,
-                "audio_tokens_per_second": TTS_AUDIO_TOKENS_PER_SECOND,
-            },
+            "tts": get_tts_pricing(),
             "updated_at": PRICING_UPDATED_AT,
             "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
         },
@@ -2081,73 +2153,65 @@ async def get_video_job(job_id: str):
         raise HTTPException(status_code=404, detail=tr("비디오 작업을 찾을 수 없습니다.", "Video job not found."))
     return JSONResponse(job)
 
-@app.post("/api/text-to-speech")
-async def text_to_speech(
-    prompt: str = Form(...),
-    voice_name: str = Form("Zephyr")
-):
-    """Text to Speech 작업"""
-    try:
-        model = TTS_MODEL
-        contents = [
-            types.Content(
-                role="user",
-                parts=[types.Part.from_text(text=prompt)],
-            ),
-        ]
-        generate_content_config = types.GenerateContentConfig(
-            temperature=1,
-            response_modalities=["audio"],
-            speech_config=types.SpeechConfig(
-                voice_config=types.VoiceConfig(
-                    prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                        voice_name=voice_name
-                    )
-                )
-            ),
+def generate_speech_via_interaction(request: TTSRequest) -> dict:
+    started = time.monotonic()
+    content = []
+    for turn in request.turns:
+        metadata = {"type": "speech_metadata"}
+        if request.mode == "dialogue":
+            metadata["speaker"] = turn.speaker
+        if turn.style:
+            metadata["style"] = turn.style
+        content.append({"type": "text", "text": turn.text, "annotations": [metadata]})
+    speech_config = (
+        {"mode": "conversational", "speakers": [speaker.model_dump() for speaker in request.speakers]}
+        if request.mode == "dialogue"
+        else {"speakers": [{"voice": request.speakers[0].voice}]}
+    )
+    with get_genai_client() as client:
+        interaction = client.interactions.create(
+            model=request.model,
+            input=[{"type": "user_input", "content": content}],
+            response_format={"type": "audio", "mime_type": "audio/wav", "sample_rate": 24000},
+            generation_config={"speech_config": speech_config},
+            store=False,
+            timeout=900,
         )
-        client = get_genai_client()
-        
-        for chunk in client.models.generate_content_stream(
-            model=model,
-            contents=contents,
-            config=generate_content_config,
-        ):
-            if (
-                chunk.candidates is None
-                or chunk.candidates[0].content is None
-                or chunk.candidates[0].content.parts is None
-            ):
-                continue
-            
-            if (chunk.candidates[0].content.parts[0].inline_data and 
-                chunk.candidates[0].content.parts[0].inline_data.data):
-                timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-                file_name = f"output_{timestamp}"
-                inline_data = chunk.candidates[0].content.parts[0].inline_data
-                data_buffer = inline_data.data
-                file_extension = mimetypes.guess_extension(inline_data.mime_type)
-                
-                if file_extension is None:
-                    file_extension = ".wav"
-                    data_buffer = convert_to_wav(inline_data.data, inline_data.mime_type)
-                
-                output_filename = f"{file_name}{file_extension}"
-                output_path = OUTPUTS_DIR / output_filename
-                
-                with open(output_path, "wb") as f:
-                    f.write(data_buffer)
-                
-                return JSONResponse({
-                    "status": "success",
-                    "message": tr("음성이 생성되었습니다.", "Speech generated."),
-                    "output_file": f"/outputs/{output_filename}"
-                })
-        
-        raise HTTPException(status_code=500, detail=tr("음성 생성 실패", "Speech generation failed"))
-    
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    if interaction.status != "completed":
+        raise RuntimeError(tr("음성 생성이 완료되지 않았습니다.", "Speech generation did not complete."))
+    audio = interaction.output_audio
+    if audio is None or not audio.data or audio.mime_type != "audio/wav":
+        raise RuntimeError(tr("응답에 WAV 오디오가 없습니다.", "Response contains no WAV audio."))
+    audio_bytes = base64.b64decode(audio.data, validate=True)
+    with wave.open(BytesIO(audio_bytes), "rb") as wav:
+        frame_count = wav.getnframes()
+        if not frame_count or wav.getframerate() != 24000 or wav.getnchannels() != 1 or wav.getsampwidth() != 2:
+            raise RuntimeError(tr("잘못된 WAV 형식입니다.", "Invalid WAV format."))
+        if len(wav.readframes(frame_count)) != frame_count * 2:
+            raise RuntimeError(tr("오디오 데이터가 잘렸습니다.", "Audio data is truncated."))
+        duration = frame_count / wav.getframerate()
+    output_filename = f"output_{datetime.now():%Y%m%d-%H%M%S}_{uuid.uuid4().hex[:8]}.wav"
+    (OUTPUTS_DIR / output_filename).write_bytes(audio_bytes)
+    usage = getattr(interaction, "usage", None)
+    return {
+        "status": "success",
+        "message": tr("음성이 생성되었습니다.", "Speech generated."),
+        "output_file": f"/outputs/{output_filename}",
+        "model": request.model,
+        "duration_seconds": round(duration, 3),
+        "elapsed_seconds": round(time.monotonic() - started, 3),
+        "usage": usage.model_dump(mode="json", exclude_none=True) if usage else None,
+        "script": request.model_dump(),
+    }
+
+
+@app.post("/api/text-to-speech")
+async def text_to_speech(request: TTSRequest):
+    try:
+        return JSONResponse(await asyncio.to_thread(generate_speech_via_interaction, request))
+    except Exception as exc:
+        status_code, detail = get_genai_error_detail(exc)
+        raise HTTPException(status_code=status_code, detail=detail) from exc
 
 # 프롬프트 관리 API
 @app.get("/api/prompts")

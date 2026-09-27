@@ -187,7 +187,18 @@
 
                         <!-- 음성 설정 -->
                         <div class="mb-4" id="voiceSettingsGroup" style="display: none;">
-                            <label class="form-label fw-bold text-dark" data-i18n="settings.voice">Voice</label>
+                            <label for="ttsModel" class="form-label fw-bold text-dark" data-i18n="tts.model">Speech Model</label>
+                            <select class="form-select mb-3" id="ttsModel">
+                                <option value="gemini-3.8-flash-tts">Gemini 3.8 Flash TTS</option>
+                                <option value="gemini-3.8-flash-lite-tts">Gemini 3.8 Flash-Lite TTS</option>
+                            </select>
+                            <div class="btn-group w-100 mb-3" role="group" aria-label="Speech mode">
+                                <input class="btn-check" type="radio" name="ttsMode" id="ttsSingle" value="single" checked>
+                                <label class="btn btn-outline-secondary" for="ttsSingle" data-i18n="tts.single">Single speaker</label>
+                                <input class="btn-check" type="radio" name="ttsMode" id="ttsDialogue" value="dialogue">
+                                <label class="btn btn-outline-secondary" for="ttsDialogue" data-i18n="tts.dialogue">Two speakers</label>
+                            </div>
+                            <label for="voiceName" class="form-label fw-bold text-dark" data-i18n="tts.voiceA">Voice A</label>
                             <select class="form-select" id="voiceName">
                                 <option value="Zephyr" selected>Zephyr -- Bright</option>
                                 <option value="Puck">Puck -- Upbeat</option>
@@ -220,6 +231,10 @@
                                 <option value="Sadaltager">Sadaltager -- Knowledgeable</option>
                                 <option value="Sulafat">Sulafat -- Warm</option>
                             </select>
+                            <div id="ttsVoiceBGroup" class="mt-3" hidden>
+                                <label for="voiceNameB" class="form-label fw-bold text-dark" data-i18n="tts.voiceB">Voice B</label>
+                                <select class="form-select" id="voiceNameB"></select>
+                            </div>
                         </div>
 
                         <div class="pricing-summary" id="pricingSummary" aria-live="polite">
@@ -237,8 +252,8 @@
                 <!-- 프롬프트 입력 -->
                 <div class="card mb-3 shadow border-0">
                     <div class="card-header card-header-custom d-flex justify-content-between align-items-center">
-                        <h5 class="mb-0 text-nowrap"><i class="bi bi-chat-left-text me-2"></i> <span data-i18n="prompt.title">Prompt</span></h5>
-                        <div>
+                        <h5 class="mb-0 text-nowrap"><i class="bi bi-chat-left-text me-2"></i> <span id="promptTitle" data-i18n="prompt.title">Prompt</span></h5>
+                        <div id="promptActions">
                             <button class="btn btn-sm btn-outline-secondary me-1" id="savePromptBtn">
                                 <i class="bi bi-save"></i> <span data-i18n="prompt.save">Save</span>
                             </button>
@@ -251,6 +266,13 @@
                         <textarea class="form-control" id="promptText" rows="6"
                             placeholder="Enter your prompt... (any language is fine)"
                             data-i18n-placeholder="prompt.placeholder"></textarea>
+                        <div id="ttsEditor" hidden>
+                            <div id="ttsTurns"></div>
+                            <button type="button" id="ttsAddTurn" class="btn btn-sm btn-outline-secondary mt-3">
+                                <i class="bi bi-plus-lg me-1"></i><span data-i18n="tts.addTurn">Add line</span>
+                            </button>
+                            <div id="ttsValidation" class="text-danger small mt-2" role="alert"></div>
+                        </div>
                     </div>
                 </div>
 

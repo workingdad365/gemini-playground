@@ -15,7 +15,7 @@ A FastAPI-based web application for generating images, videos, and speech with t
 - **Image to Image**: Generate new images based on input images
 - **Text to Video**: Generate videos from a text prompt
 - **Image to Video**: Turn input images into a video
-- **Text to Speech**: Convert text to speech (30 voice options)
+- **Text to Speech**: Single-speaker narration and two-speaker dialogue with Gemini 3.8 Flash / Flash-Lite TTS (30 voices, Interactions API)
 
 ### Web UI
 - Responsive design (desktop and mobile)
@@ -183,6 +183,31 @@ To register it as a Windows service, NSSM (Non-Sucking Service Manager) is recom
 - `POST /api/image-to-video` - Generate a video from images
 - `POST /api/text-to-speech` - Generate speech from text
 
+### Speech Request
+
+Call `POST /api/text-to-speech` with `Content-Type: application/json`. The previous Form fields `prompt` and `voice_name` are no longer supported. Requires `google-genai>=2.25.0,<3.0.0`.
+
+```json
+{
+   "model": "gemini-3.8-flash-tts",
+   "mode": "dialogue",
+   "speakers": [
+      {"speaker": "A", "voice": "Puck"},
+      {"speaker": "B", "voice": "Kore"}
+   ],
+   "turns": [
+      {"speaker": "A", "text": "Shall we take a walk? |Yes|", "style": "warm and friendly"},
+      {"speaker": "B", "text": "<short pause> Let's go.", "style": "calm and relaxed"}
+   ]
+}
+```
+
+- Choose `gemini-3.8-flash-tts` or `gemini-3.8-flash-lite-tts`.
+- `mode: "single"` uses speaker A only. `dialogue` requires both A and B to be defined and to have speaking turns.
+- Style instructions are sent separately from spoken text. Supported insertions include `<laugh>`, `<sigh>`, `<cough>`, `<breath>`, `<short pause>`, and `<long pause>`. Backchannels such as `|Yes|` are dialogue-only.
+- App limits: 1-100 turns, 16,000 text characters and 500 style characters per turn, and 24,000 text/style characters in total. Model input token limits apply separately.
+- Responses include `output_file`, `model`, `duration_seconds`, `elapsed_seconds`, `usage`, and `script`. Output is a complete 24kHz mono PCM16 WAV, saved after generation finishes.
+
 ### Prompt Management
 - `GET /api/prompts` - List prompts
 - `POST /api/prompts` - Save a prompt
@@ -201,6 +226,82 @@ To register it as a Windows service, NSSM (Non-Sucking Service Manager) is recom
 5. Enter a prompt
 6. Click the Run button
 7. Review and download the result
+
+### Speech Script Editor
+
+#### What a Line Means
+
+`Line 1`, `Line 2`, and so on represent **speaking turns**, not individual sentences. A line can contain several sentences spoken by the same speaker. Start a new line when the speaker changes or when you want a different delivery style for another part of the same speaker's speech.
+
+Lines are read from top to bottom. Add turns with the add-line button, reorder them with the up/down arrows, or remove them with the trash button. Fill in or remove empty lines before running generation.
+
+#### Single Speaker
+
+1. Select `Text to Speech` and expand **Settings**.
+2. Choose a TTS model and select **Single speaker**.
+3. Choose a voice under **Voice A**, such as `Zephyr`.
+4. Enter the text in the script lines. Every line uses A's voice, but each line can have its own delivery style.
+5. Run generation, then play the result in the audio player or download the WAV.
+
+#### Two Speakers
+
+1. Select **Two speakers** in Settings.
+2. Choose **Voice A** and **Voice B** separately. For example, assign `Puck` to A and `Kore` to B.
+3. Use the **A/B selector at the top of each line** to choose who reads that line. Do not add `A:` or `B:` to the spoken text itself.
+4. Enter at least one line for each speaker, then run generation. Lines do not have to alternate between A and B.
+
+| Line | Speaker selection | Text | Voice used |
+| --- | --- | --- | --- |
+| Line 1 | A | Where shall we go today? | Puck |
+| Line 2 | B | Let's go to the park. The weather is lovely. | Kore |
+| Line 3 | A | Sounds good. Let's leave now. | Puck |
+
+**The line number does not determine the speaker.** Every line assigned to A uses Voice A from Settings; every line assigned to B uses Voice B. In single-speaker mode, the per-line A/B selectors and Voice B setting are hidden.
+
+#### Voice vs. Delivery Style
+
+- **Voice** is the voice identity selected per speaker in Settings. Changing Voice A applies to every line assigned to A.
+- **Delivery style** controls the tone and emotion of an individual line. The same voice can sound calm in one line and excited in another.
+- Choose a style preset or select the custom option and enter instructions such as `Speak slowly and warmly.` Style instructions are sent separately from spoken text; do not put them in the dialogue itself.
+
+#### Vocalization / Pause Tags
+
+Click the insertion point in a line's text, then choose an item from **Vocalization / pause**. The tag is inserted at that line's cursor position, replacing any selected text. You can select the same tag again to insert it repeatedly. Delete or move inserted tags directly in the text.
+
+| Tag | Meaning |
+| --- | --- |
+| `<laugh>` | Laughter |
+| `<sigh>` | A sigh |
+| `<cough>` | A cough |
+| `<breath>` | A breath |
+| `<short pause>` | A short pause |
+| `<long pause>` | A long pause |
+
+For example, `Let me think. <short pause> All right, let's begin.` requests a brief pause in the middle. Tags do not change the speaker, and exact pause lengths or vocal expressions can vary between generations.
+
+#### Other Speaker Reactions (Backchannels)
+
+An **Other speaker reaction** is a short response from the other speaker during the current speaker's turn. Use it for acknowledgements such as `Yes`, `Exactly`, or `Hmm`. This feature is available **only in two-speaker mode**.
+
+Click the insertion point in the line's text, enter `Exactly` in that line's reaction field, and click the adjacent **Insert backchannel** button. The button adds the delimiters automatically, producing `|Exactly|`; enter only the reaction in the field, without pipe characters. You can also type `|Exactly|` directly into the script.
+
+For example, assign this line to speaker A:
+
+```text
+The weather is lovely today. |Exactly| It's perfect for a walk.
+```
+
+The ordinary text is assigned to A's voice, while `Exactly` requests a reaction in B's voice. A backchannel in a B line instead uses A's voice. The model generates the actual timing and intonation.
+
+A separate B line gives B a speaking turn; a backchannel within A's line inserts a brief response during A's turn. Put longer replies in separate lines. Backchannels do not replace the other speaker's required script line: the current app requires at least one separate line assigned to each of A and B. Before generating a dialogue script in single-speaker mode, remove its `|reaction|` segments or rewrite them as ordinary text.
+
+#### Saving and Costs
+
+Structured speech scripts are not persisted yet; the existing prompt Save/List buttons are hidden for speech tasks. Streaming playback, Voice Design, voice replication, and A/B comparisons are not included.
+
+Estimated costs use input/output tokens in USD. Through 2026-12-31, input costs $0.50 per million tokens for both models; audio output costs $9 for Flash and $6 for Flash-Lite. From 2027-01-01, rates become $1, $18, and $12 respectively (server UTC). Per-minute estimates use 25 audio tokens per second and exclude input costs. Check [official pricing](https://ai.google.dev/gemini-api/docs/pricing) for actual billing.
+
+Run speech and image regression tests with `uv run python -m unittest test_tts test_image_generation -q`. Tests mock API responses and do not perform paid generation.
 
 ### Language Setting
 

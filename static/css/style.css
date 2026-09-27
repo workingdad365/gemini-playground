@@ -48,6 +48,49 @@
 }
 
 /* ===== 전역 ===== */
+.tts-turn + .tts-turn {
+    margin-top: 1rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border-color);
+}
+
+.tts-turn-header {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.tts-speaker {
+    width: 4rem;
+}
+
+.tts-turn-actions {
+    display: flex;
+    gap: 0.25rem;
+    margin-left: auto;
+}
+
+.tts-turn-actions button {
+    width: 2rem;
+    height: 2rem;
+    padding: 0;
+}
+
+.tts-delivery {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+}
+
+#ttsEditor [hidden] {
+    display: none !important;
+}
+
+#ttsEditor, .tts-turn, #resultContent p {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
 body {
     background-color: var(--bg-color);
     /* 미세한 그레인으로 평면감 완화 */

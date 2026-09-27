@@ -19,6 +19,11 @@ const videoModel = document.getElementById('videoModel');
 const videoResolution = document.getElementById('videoResolution');
 const videoAspectRatio = document.getElementById('videoAspectRatio');
 const voiceName = document.getElementById('voiceName');
+const ttsModel = document.getElementById('ttsModel');
+const voiceNameB = document.getElementById('voiceNameB');
+const ttsEditor = document.getElementById('ttsEditor');
+const ttsTurns = document.getElementById('ttsTurns');
+const ttsValidation = document.getElementById('ttsValidation');
 const promptText = document.getElementById('promptText');
 const executeBtn = document.getElementById('executeBtn');
 const executeBtnLabel = document.getElementById('executeBtnLabel');
@@ -121,12 +126,7 @@ let modelConfig = {
             video_output_per_million_tokens: 17.50,
             tokens_per_second_720p: 5792
         },
-        tts: {
-            model: 'gemini-2.5-pro-preview-tts',
-            input_per_million_tokens: 1.00,
-            output_per_million_tokens: 20.00,
-            audio_tokens_per_second: 25
-        },
+        tts: null,
         updated_at: '2026-08-28',
         source_url: 'https://ai.google.dev/gemini-api/docs/pricing'
     }
@@ -174,6 +174,10 @@ async function loadModelConfig() {
         videoModel.appendChild(option);
     });
     updateVideoOptions();
+    if (modelConfig.tts_model_aliases) {
+        ttsModel.replaceChildren(...Object.entries(modelConfig.tts_model_aliases).map(([model, label]) => new Option(label, model)));
+        ttsModel.value = modelConfig.tts_default_model;
+    }
     pricingSourceLink.href = modelConfig.pricing.source_url;
 }
 
@@ -228,15 +232,21 @@ function updateEstimatedCost() {
 
     if (operation === 'text-to-speech') {
         const tts = pricing.tts;
-        const outputPerMinute = tts.output_per_million_tokens
+        const rate = tts?.models[ttsModel.value];
+        if (!rate) {
+            pricingValue.textContent = t('pricing.na');
+            pricingDetail.textContent = '';
+            return;
+        }
+        const outputPerMinute = rate.output_per_million_tokens
             * tts.audio_tokens_per_second * 60 / 1_000_000;
         pricingValue.textContent = t('pricing.perMinute', {price: formatUsd(outputPerMinute)});
         pricingDetail.textContent = t('pricing.ttsDetail', {
-            model: tts.model,
+            model: ttsModel.value,
             tps: tts.audio_tokens_per_second,
-            input: formatUsd(tts.input_per_million_tokens),
-            date: pricing.updated_at
-        });
+            input: formatUsd(rate.input_per_million_tokens),
+            date: tts.updated_at
+        }) + ' · ' + t(tts.effective_until ? 'tts.promo' : 'tts.effective', {date: tts.effective_until || tts.effective_from});
         return;
     }
 
@@ -547,6 +557,10 @@ function updateUIForOperation() {
     imageRatioGroup.style.display = operation === 'text-to-image' ? 'block' : 'none';
     videoSettingsGroup.style.display = (operation === 'text-to-video' || operation === 'image-to-video') ? 'block' : 'none';
     voiceSettingsGroup.style.display = operation === 'text-to-speech' ? 'block' : 'none';
+    ttsEditor.hidden = operation !== 'text-to-speech';
+    promptText.hidden = operation === 'text-to-speech';
+    document.getElementById('promptActions').hidden = operation === 'text-to-speech';
+    setI18n(document.getElementById('promptTitle'), operation === 'text-to-speech' ? 'tts.script' : 'prompt.title');
     
     // 해상도 옵션 표시 여부 업데이트
     updateResolutionVisibility();
@@ -620,9 +634,19 @@ dropZone.addEventListener('drop', (e) => {
 async function executeOperation(isNew = false) {
     const operation = operationType.value;
     const prompt = promptText.value.trim();
+    let speechRequest;
+    if (operation === 'text-to-speech') {
+        try {
+            speechRequest = collectTtsRequest();
+            ttsValidation.textContent = '';
+        } catch (error) {
+            ttsValidation.textContent = error.message;
+            return;
+        }
+    }
     
     // 유효성 검사
-    if (!prompt) {
+    if (operation !== 'text-to-speech' && !prompt) {
         alert(t('alert.enterPrompt'));
         return;
     }
@@ -666,7 +690,7 @@ async function executeOperation(isNew = false) {
                 result = await executeImageToVideo(prompt, selectedFiles, videoModel.value, videoResolution.value, videoAspectRatio.value);
                 break;
             case 'text-to-speech':
-                result = await executeTextToSpeech(prompt, voiceName.value);
+                result = await executeTextToSpeech(speechRequest);
                 break;
         }
         
@@ -928,21 +952,20 @@ async function readJsonResponse(response) {
     }
 }
 
-async function executeTextToSpeech(prompt, voiceName) {
-    const formData = new FormData();
-    formData.append('prompt', prompt);
-    formData.append('voice_name', voiceName);
-    
+async function executeTextToSpeech(request) {
     const response = await fetch('/api/text-to-speech', {
         method: 'POST',
-        body: formData
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(request)
     });
     
-    const result = await response.json();
+    const result = await readJsonResponse(response);
     
     if (!response.ok) {
-        const error = new Error(result.detail || t('error.taskFailed'));
-        error.details = result.detail;
+        const detail = Array.isArray(result.detail)
+            ? result.detail.map(issue => issue.msg).join('\n') : result.detail;
+        const error = new Error(detail || t('error.taskFailed'));
+        error.details = detail;
         throw error;
     }
     
@@ -952,6 +975,35 @@ async function executeTextToSpeech(prompt, voiceName) {
 // 결과 표시
 function displayResult(result, operation) {
     resultCard.classList.remove('d-none');
+    if (operation === 'text-to-speech') {
+        const audio = document.createElement('audio');
+        audio.controls = true;
+        audio.className = 'w-100 mb-3';
+        audio.src = result.output_file;
+        const metadata = document.createElement('p');
+        metadata.className = 'small text-muted';
+        metadata.textContent = t('tts.generated', {
+            model: modelConfig.tts_model_aliases?.[result.model] || result.model,
+            duration: result.duration_seconds, elapsed: result.elapsed_seconds
+        });
+        const download = document.createElement('a');
+        download.href = result.output_file;
+        download.download = '';
+        download.className = 'btn btn-primary';
+        download.innerHTML = '<i class="bi bi-download me-1"></i>';
+        download.append(document.createTextNode(t('common.download') + ' WAV'));
+        resultContent.replaceChildren(audio, metadata, download);
+        const rate = modelConfig.pricing.tts?.models[result.model];
+        if (rate && result.usage?.total_input_tokens != null && result.usage?.total_output_tokens != null) {
+            const cost = (result.usage.total_input_tokens * rate.input_per_million_tokens
+                + result.usage.total_output_tokens * rate.output_per_million_tokens) / 1_000_000;
+            const costText = document.createElement('p');
+            costText.className = 'small text-muted mt-3 mb-0';
+            costText.textContent = t('tts.cost', {price: formatUsd(cost)});
+            resultContent.append(costText);
+        }
+        return;
+    }
     
     // 텍스트 전용 응답인 경우 (이미지 생성이 아닌 질문/번역 등)
     if (result.text_only) {
@@ -1468,6 +1520,170 @@ langSelect.addEventListener('change', () => {
 });
 
 // 초기화
+const ttsStyles = [
+    ['', 'natural'], ['warm and friendly', 'warm'], ['calm and relaxed', 'calm'],
+    ['excited and energetic', 'excited'], ['soft whisper', 'whisper'],
+    ['clear narration', 'narration'], ['custom', 'custom']
+];
+const ttsTags = [
+    ['<laugh>', 'laugh'], ['<sigh>', 'sigh'], ['<cough>', 'cough'],
+    ['<breath>', 'breath'], ['<short pause>', 'shortPause'], ['<long pause>', 'longPause']
+];
+let ttsTurnId = 0;
+
+function ttsMode() {
+    return document.querySelector('input[name="ttsMode"]:checked').value;
+}
+
+function addTtsTurn(speaker = 'A') {
+    if (ttsTurns.children.length >= 100) return;
+    const turn = document.createElement('section');
+    const id = `ttsTurn${++ttsTurnId}`;
+    turn.className = 'tts-turn';
+    turn.innerHTML = `
+        <div class="tts-turn-header mb-2">
+            <strong class="tts-line small"></strong>
+            <select class="form-select form-select-sm tts-speaker" aria-label="${t('tts.speaker')}">
+                <option value="A">A</option><option value="B">B</option>
+            </select>
+            <div class="tts-turn-actions">
+                <button type="button" class="btn btn-sm btn-outline-secondary tts-up" data-i18n-title="tts.up"><i class="bi bi-arrow-up"></i></button>
+                <button type="button" class="btn btn-sm btn-outline-secondary tts-down" data-i18n-title="tts.down"><i class="bi bi-arrow-down"></i></button>
+                <button type="button" class="btn btn-sm btn-outline-danger tts-remove" data-i18n-title="tts.remove"><i class="bi bi-trash"></i></button>
+            </div>
+        </div>
+        <label class="visually-hidden" for="${id}Text" data-i18n="tts.text"></label>
+        <textarea id="${id}Text" class="form-control tts-text mb-2" rows="3" maxlength="16000" data-i18n-placeholder="tts.text"></textarea>
+        <div class="tts-delivery">
+            <div>
+                <label for="${id}Style" class="form-label small" data-i18n="tts.style"></label>
+                <select id="${id}Style" class="form-select form-select-sm tts-style"></select>
+            </div>
+            <div>
+                <label for="${id}Tag" class="form-label small" data-i18n="tts.tag"></label>
+                <select id="${id}Tag" class="form-select form-select-sm tts-tag"></select>
+            </div>
+        </div>
+        <label for="${id}Custom" class="visually-hidden" data-i18n="tts.customStyle"></label>
+        <input id="${id}Custom" class="form-control form-control-sm tts-custom mt-2" maxlength="500" data-i18n-placeholder="tts.customStyle" hidden>
+        <div class="tts-reaction-group input-group input-group-sm mt-2">
+            <label for="${id}Reaction" class="visually-hidden" data-i18n="tts.reaction"></label>
+            <input id="${id}Reaction" class="form-control tts-reaction" maxlength="200" data-i18n-placeholder="tts.reaction">
+            <button type="button" class="btn btn-outline-secondary tts-insert" data-i18n-title="tts.insertReaction"><i class="bi bi-chat-quote"></i></button>
+        </div>`;
+    turn.querySelector('.tts-speaker').value = speaker;
+    const style = turn.querySelector('.tts-style');
+    ttsStyles.forEach(([value, key]) => {
+        const option = new Option('', value);
+        setI18n(option, `tts.${key}`);
+        style.append(option);
+    });
+    const tags = turn.querySelector('.tts-tag');
+    const placeholder = new Option('', '', true, true);
+    placeholder.disabled = true;
+    placeholder.hidden = true;
+    setI18n(placeholder, 'tts.tag');
+    tags.append(placeholder);
+    ttsTags.forEach(([value, key]) => {
+        const option = new Option('', value);
+        setI18n(option, `tts.${key}`);
+        tags.append(option);
+    });
+    const text = turn.querySelector('.tts-text');
+    const insertText = value => {
+        if (text.value.length - (text.selectionEnd - text.selectionStart) + value.length > text.maxLength) return;
+        text.setRangeText(value, text.selectionStart, text.selectionEnd, 'end');
+        text.focus();
+    };
+    tags.addEventListener('change', () => {
+        if (tags.value) insertText(tags.value);
+        tags.value = '';
+    });
+    style.addEventListener('change', () => {
+        turn.querySelector('.tts-custom').hidden = style.value !== 'custom';
+    });
+    const reaction = turn.querySelector('.tts-reaction');
+    const insertReaction = turn.querySelector('.tts-insert');
+    insertReaction.disabled = true;
+    reaction.addEventListener('input', () => {
+        insertReaction.disabled = !reaction.value.trim() || reaction.value.includes('|');
+    });
+    insertReaction.addEventListener('click', () => {
+        insertText(`|${reaction.value.trim()}|`);
+        reaction.value = '';
+        insertReaction.disabled = true;
+    });
+    turn.querySelector('.tts-up').addEventListener('click', () => {
+        if (turn.previousElementSibling) ttsTurns.insertBefore(turn, turn.previousElementSibling);
+        updateTtsTurns();
+        text.focus();
+    });
+    turn.querySelector('.tts-down').addEventListener('click', () => {
+        if (turn.nextElementSibling) ttsTurns.insertBefore(turn.nextElementSibling, turn);
+        updateTtsTurns();
+        text.focus();
+    });
+    turn.querySelector('.tts-remove').addEventListener('click', () => {
+        if (ttsTurns.children.length > 1) turn.remove();
+        updateTtsTurns();
+    });
+    ttsTurns.append(turn);
+    applyI18n(turn);
+    updateTtsTurns();
+    return turn;
+}
+
+function updateTtsTurns() {
+    const dialogue = ttsMode() === 'dialogue';
+    document.getElementById('ttsVoiceBGroup').hidden = !dialogue;
+    [...ttsTurns.children].forEach((turn, index, turns) => {
+        setI18n(turn.querySelector('.tts-line'), 'tts.line', {n: index + 1});
+        turn.querySelector('.tts-speaker').hidden = !dialogue;
+        turn.querySelector('.tts-reaction-group').hidden = !dialogue;
+        turn.querySelector('.tts-up').disabled = index === 0;
+        turn.querySelector('.tts-down').disabled = index === turns.length - 1;
+        turn.querySelector('.tts-remove').disabled = turns.length === 1;
+        turn.querySelectorAll('button[data-i18n-title]').forEach(button => {
+            button.setAttribute('aria-label', t(button.dataset.i18nTitle));
+        });
+        turn.querySelector('.tts-speaker').setAttribute('aria-label', t('tts.speaker'));
+    });
+    document.getElementById('ttsAddTurn').disabled = ttsTurns.children.length >= 100;
+    ttsValidation.textContent = '';
+}
+
+function collectTtsRequest() {
+    const mode = ttsMode();
+    const speakers = [{speaker: 'A', voice: voiceName.value}];
+    if (mode === 'dialogue') speakers.push({speaker: 'B', voice: voiceNameB.value});
+    const turns = [...ttsTurns.children].map(turn => ({
+        speaker: mode === 'single' ? 'A' : turn.querySelector('.tts-speaker').value,
+        text: turn.querySelector('.tts-text').value.trim(),
+        style: turn.querySelector('.tts-style').value === 'custom'
+            ? turn.querySelector('.tts-custom').value.trim() : turn.querySelector('.tts-style').value
+    }));
+    if (turns.some(turn => !turn.text)) throw new Error(t('tts.empty'));
+    if (mode === 'dialogue' && new Set(turns.map(turn => turn.speaker)).size !== 2) throw new Error(t('tts.bothSpeakers'));
+    if (turns.some(turn => turn.text.includes('|') && (mode !== 'dialogue' || (turn.text.match(/\|/g) || []).length % 2))) throw new Error(t('tts.invalidReaction'));
+    if (turns.reduce((total, turn) => total + turn.text.length + turn.style.length, 0) > 24000) throw new Error(t('tts.tooLong'));
+    return {model: ttsModel.value, mode, speakers, turns};
+}
+
+voiceNameB.replaceChildren(...[...voiceName.options].map(option => option.cloneNode(true)));
+voiceNameB.value = 'Kore';
+addTtsTurn();
+document.getElementById('ttsAddTurn').addEventListener('click', () => {
+    const previous = ttsTurns.lastElementChild.querySelector('.tts-speaker').value;
+    const turn = addTtsTurn(ttsMode() === 'dialogue' && previous === 'A' ? 'B' : 'A');
+    turn?.querySelector('.tts-text').focus();
+});
+document.querySelectorAll('input[name="ttsMode"]').forEach(input => input.addEventListener('change', () => {
+    if (ttsMode() === 'dialogue' && ttsTurns.children.length === 1) addTtsTurn('B');
+    updateTtsTurns();
+}));
+ttsModel.addEventListener('change', updateEstimatedCost);
+langSelect.addEventListener('change', updateTtsTurns);
+
 initGalleryVisibility();
 loadModelConfig().then(() => {
     updateUIForOperation();
