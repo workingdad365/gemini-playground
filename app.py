@@ -165,6 +165,9 @@ os.environ.pop("GOOGLE_API_KEY", None)
 os.environ.pop("GEMINI_API_KEY", None)
 
 # 모델 설정 (고정 값)
+NANO_BANANA_21_MODEL = "gemini-nano-banana-2.1"
+NANO_BANANA_21_MODEL_ALIAS = "Nano Banana 2.1"
+IMAGE_DEFAULT_MODEL = NANO_BANANA_21_MODEL
 STANDARD_MODEL = "gemini-3.1-flash-image"
 LITE_MODEL = "gemini-3.1-flash-lite-image"
 ADVANCED_MODEL = "gemini-3-pro-image"
@@ -196,6 +199,8 @@ VEO_RESOLUTIONS = {
 
 # Gemini Developer API 유료 등급 표준 가격 (2026-08-28 기준)
 IMAGE_OUTPUT_PRICES = {
+    # Nano Banana 2.1 표준 이미지 출력 가격 (2026-10-07 기준)
+    NANO_BANANA_21_MODEL: {"1K": 0.0336, "2K": 0.0504, "4K": 0.1134},
     STANDARD_MODEL: {"0.5K": 0.045, "1K": 0.067, "2K": 0.101, "4K": 0.151},
     LITE_MODEL: {"1K": 0.0336},
     ADVANCED_MODEL: {"1K": 0.134, "2K": 0.134, "4K": 0.24},
@@ -850,6 +855,15 @@ def generate_image_via_interaction(
     elif image_config:
         body["generation_config"] = {"image_config": image_config}
 
+    if model == NANO_BANANA_21_MODEL:
+        # 신규 모델은 현재 Interactions API의 출력 형식 규격을 사용한다.
+        body.pop("response_modalities", None)
+        body.pop("generation_config", None)
+        body["response_format"] = [
+            {"type": "text"},
+            {"type": "image", **image_config},
+        ]
+
     # 편집(이어가기) 턴은 preview 단계 Interactions API에서 간헐적으로
     # thought_signature 오류가 발생할 수 있어 짧은 백오프로 재시도한다.
     # not_found는 API 키 불일치 또는 만료된 interaction을 뜻하므로 재시도하지 않는다.
@@ -1325,6 +1339,9 @@ async def health_check():
 async def get_config():
     """프론트엔드에 모델 설정 정보 제공"""
     return JSONResponse({
+        "nano_banana_21_model": NANO_BANANA_21_MODEL,
+        "nano_banana_21_model_alias": NANO_BANANA_21_MODEL_ALIAS,
+        "image_default_model": IMAGE_DEFAULT_MODEL,
         "standard_model": STANDARD_MODEL,
         "lite_model": LITE_MODEL,
         "pro_model": PRO_MODEL,
@@ -1497,14 +1514,14 @@ async def text_to_image(
     prompt: str = Form(...),
     aspect_ratio: str = Form("16:9"),
     model: str = Form(None),
-    resolution: str = Form("1K"),
+    resolution: str = Form("2K"),
     is_new: bool = Form(True),
     session_id: Optional[str] = Form(None),
 ):
     """Text to Image 작업 (Interactions API 기반 Multi-turn 지원)."""
     try:
         if model is None:
-            model = STANDARD_MODEL
+            model = IMAGE_DEFAULT_MODEL
         logger.info(f"Text to Image request - prompt length: {len(prompt)}, aspect_ratio: {aspect_ratio}, model: {model}, resolution: {resolution}, is_new: {is_new}, session_id: {session_id}")
         logger.info(f"Text to Image prompt: {prompt}")
 
@@ -1585,14 +1602,14 @@ async def image_to_image(
     prompt: str = Form(...),
     files: list[UploadFile] = File(None),
     model: str = Form(None),
-    resolution: str = Form("1K"),
+    resolution: str = Form("2K"),
     is_new: bool = Form(True),
     session_id: Optional[str] = Form(None),
 ):
     """Image to Image 작업 (Interactions API 기반, 멀티 이미지 및 Multi-turn 지원)."""
     try:
         if model is None:
-            model = STANDARD_MODEL
+            model = IMAGE_DEFAULT_MODEL
         logger.info(f"Image to Image request - model: {model}, resolution: {resolution}, is_new: {is_new}, session_id: {session_id}")
         logger.info(f"Image to Image prompt: {prompt}")
 

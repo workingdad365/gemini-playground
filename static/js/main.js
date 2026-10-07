@@ -82,6 +82,9 @@ let lastOperationType = null;
 
 // 모델 설정 (서버에서 로드)
 let modelConfig = {
+    nano_banana_21_model: 'gemini-nano-banana-2.1',
+    nano_banana_21_model_alias: 'Nano Banana 2.1',
+    image_default_model: 'gemini-nano-banana-2.1',
     standard_model: 'gemini-3.1-flash-image',
     lite_model: 'gemini-3.1-flash-lite-image',
     pro_model: 'gemini-3-pro-image',
@@ -103,6 +106,7 @@ let modelConfig = {
     },
     pricing: {
         image_output: {
+            'gemini-nano-banana-2.1': {'1K': 0.0336, '2K': 0.0504, '4K': 0.1134},
             'gemini-3.1-flash-image': {'0.5K': 0.045, '1K': 0.067, '2K': 0.101, '4K': 0.151},
             'gemini-3.1-flash-lite-image': {'1K': 0.0336},
             'gemini-3-pro-image': {'1K': 0.134, '2K': 0.134, '4K': 0.24}
@@ -142,13 +146,16 @@ async function loadModelConfig() {
     } catch (e) {
         log(t('log.configFailed'));
     }
-    // 셀렉트 옵션 업데이트 (UI에는 Nano Banana 2, Nano Banana 2 Lite, Nano Banana Pro 노출)
+    // 이미지 모델 옵션 업데이트. Nano Banana 2.1을 기본값으로 사용한다.
     const imageModelSelect = document.getElementById('imageModel');
     imageModelSelect.innerHTML = '';
+    const nano21Opt = document.createElement('option');
+    nano21Opt.value = modelConfig.nano_banana_21_model;
+    nano21Opt.textContent = modelConfig.nano_banana_21_model_alias;
+    imageModelSelect.appendChild(nano21Opt);
     const stdOpt = document.createElement('option');
     stdOpt.value = modelConfig.standard_model;
     stdOpt.textContent = modelConfig.standard_model_alias;
-    stdOpt.selected = true;
     imageModelSelect.appendChild(stdOpt);
     const liteOpt = document.createElement('option');
     liteOpt.value = modelConfig.lite_model;
@@ -158,6 +165,7 @@ async function loadModelConfig() {
     advOpt.value = modelConfig.advanced_model;
     advOpt.textContent = modelConfig.advanced_model_alias;
     imageModelSelect.appendChild(advOpt);
+    imageModelSelect.value = modelConfig.image_default_model;
 
     // 비디오 모델 옵션 업데이트. Omni를 기본값으로 사용한다.
     videoModel.innerHTML = '';
@@ -459,12 +467,13 @@ function updateResolutionVisibility() {
     const prevResolution = imageResolution.value;
     imageResolution.innerHTML = '';
     const isAdvanced = (selectedModel === modelConfig.advanced_model);
+    const isNano21 = (selectedModel === modelConfig.nano_banana_21_model);
     const isLite = (selectedModel === modelConfig.lite_model);
 
     // Nano Banana 2 Lite는 1K 해상도만 지원
     const resolutions = isLite
         ? [{v:'1K',t:'1K'}]
-        : isAdvanced
+        : (isAdvanced || isNano21)
             ? [{v:'1K',t:'1K'},{v:'2K',t:'2K'},{v:'4K',t:'4K'}]
             : [{v:'0.5K',t:'0.5K'},{v:'1K',t:'1K'},{v:'2K',t:'2K'},{v:'4K',t:'4K'}];
     const defaultRes = isLite ? '1K' : '2K';
@@ -493,7 +502,9 @@ function updateResolutionVisibility() {
         {v:'4:1',t:'4:1'},{v:'8:1',t:'8:1'}
     ];
     
-    const allRatios = isAdvanced
+    const allRatios = isNano21
+        ? [...baseRatios, ...extraRatios, {v:'4:5',t:'4:5'}, {v:'5:4',t:'5:4'}, {v:'9:21',t:'9:21'}]
+        : isAdvanced
         ? [
             {v:'1:1',t:'1:1'},{v:'1:4',t:'1:4'},{v:'1:8',t:'1:8'},
             {v:'2:3',t:'2:3'},{v:'3:2',t:'3:2'},{v:'3:4',t:'3:4'},

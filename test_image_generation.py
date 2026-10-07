@@ -64,6 +64,28 @@ class ImageGenerationTests(unittest.TestCase):
         )
         self.stream.__exit__.assert_called_once()
 
+    def test_nano_banana_21_uses_image_format_for_generation_and_editing(self):
+        for previous_id in (None, "previous-job"):
+            with self.subTest(previous_id=previous_id):
+                self.set_completion()
+                result = app.generate_image_via_interaction(
+                    self.client, app.NANO_BANANA_21_MODEL, "test",
+                    previous_interaction_id=previous_id,
+                    input_images=[(b"input", "image/png")],
+                    aspect_ratio="16:9", resolution="2K",
+                )
+                self.assertEqual(result, ("test-job", b"image", "image/png", "done"))
+                body = self.client.interactions.create.call_args.kwargs
+                self.assertEqual(body["model"], "gemini-nano-banana-2.1")
+                self.assertEqual(body["response_format"], [
+                    {"type": "text"},
+                    {"type": "image", "aspect_ratio": "16:9", "image_size": "2K"},
+                ])
+                self.assertNotIn("generation_config", body)
+                self.assertNotIn("response_modalities", body)
+                self.assertEqual(body.get("previous_interaction_id"), previous_id)
+                self.assertEqual(base64.b64decode(body["input"][0]["data"]), b"input")
+
     def test_disconnected_result_retrieval_retries_without_recreating(self):
         self.client.interactions.get.side_effect = [
             ConnectionError("Server disconnected without sending a response."),
@@ -153,9 +175,15 @@ class ImageGenerationTests(unittest.TestCase):
         self.assertEqual(self.generate(), ("test-job", None, "image/png", "text only"))
 
     def test_installed_sdk_stream_and_result_parsing(self):
+        self.check_installed_sdk_stream_and_result_parsing(app.ADVANCED_MODEL, "4K")
+
+    def test_installed_sdk_nano_banana_21_request_and_result(self):
+        self.check_installed_sdk_stream_and_result_parsing(app.NANO_BANANA_21_MODEL, "2K")
+
+    def check_installed_sdk_stream_and_result_parsing(self, model, resolution):
         interaction = {
             "id": "test-job", "status": "completed", "object": "interaction",
-            "model": app.ADVANCED_MODEL,
+            "model": model,
         }
         events = [
             {"event_type": "interaction.created", "interaction": {**interaction, "status": "in_progress"}},
@@ -171,6 +199,13 @@ class ImageGenerationTests(unittest.TestCase):
                 body = json.loads(request.content)
                 self.assertTrue(body["stream"])
                 self.assertNotIn("background", body)
+                self.assertEqual(body["model"], model)
+                if model == app.NANO_BANANA_21_MODEL:
+                    self.assertEqual(body["response_format"], [
+                        {"type": "text"}, {"type": "image", "image_size": resolution},
+                    ])
+                    self.assertNotIn("generation_config", body)
+                    self.assertNotIn("response_modalities", body)
                 return httpx.Response(
                     200, headers={"content-type": "text/event-stream"},
                     content=stream_data, request=request,
@@ -188,13 +223,43 @@ class ImageGenerationTests(unittest.TestCase):
         with patch.object(httpx.Client, "send", side_effect=send) as transport:
             with genai.Client(api_key="test-only") as client:
                 result = app.generate_image_via_interaction(
-                    client, app.ADVANCED_MODEL, "test", resolution="4K"
+                    client, model, "test", resolution=resolution
                 )
         self.assertEqual(result, ("test-job", b"image", "image/png", "done"))
         self.assertEqual(transport.call_count, 2)
 
 
 class ImageEndpointTests(unittest.IsolatedAsyncioTestCase):
+    async def test_default_model_and_resolution_in_both_http_endpoints(self):
+        with (
+            patch.object(app, "get_genai_client", return_value=Mock()),
+            patch.object(app, "generate_image_via_interaction", return_value=(
+                "test-job", None, "image/png", "text only",
+            )) as generate,
+            patch.dict(app.image_chat_sessions, {}, clear=True),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app.app), base_url="http://test",
+            ) as client:
+                config = (await client.get("/api/config")).json()
+                self.assertEqual(config["image_default_model"], "gemini-nano-banana-2.1")
+                for endpoint in ("text-to-image", "image-to-image"):
+                    with self.subTest(endpoint=endpoint):
+                        files = {"files": ("test.png", b"input", "image/png")} if endpoint == "image-to-image" else None
+                        response = await client.post(
+                            f"/api/{endpoint}", data={"prompt": "test"}, files=files,
+                        )
+                        self.assertEqual(response.status_code, 200, response.text)
+                        self.assertEqual(generate.call_args.args[1], "gemini-nano-banana-2.1")
+                        self.assertEqual(generate.call_args.kwargs["resolution"], "2K")
+                        session_id = response.json()["session_id"]
+                        response = await client.post(f"/api/{endpoint}", data={
+                            "prompt": "edit", "is_new": "false", "session_id": session_id,
+                        })
+                        self.assertEqual(response.status_code, 200, response.text)
+                        self.assertEqual(response.json()["session_id"], session_id)
+                        self.assertEqual(generate.call_args.kwargs["previous_interaction_id"], "test-job")
+
     async def test_both_endpoints_generate_outside_event_loop(self):
         event_loop_thread = threading.get_ident()
         worker_threads = []
