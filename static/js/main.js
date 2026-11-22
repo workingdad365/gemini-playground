@@ -12,12 +12,17 @@ const imageModel = document.getElementById('imageModel');
 const imageResolutionGroup = document.getElementById('imageResolutionGroup');
 const imageResolution = document.getElementById('imageResolution');
 const imageRatioGroup = document.getElementById('imageRatioGroup');
+const openaiImageOptionsGroup = document.getElementById('openaiImageOptionsGroup');
+const imageQuality = document.getElementById('imageQuality');
+const imageComplexity = document.getElementById('imageComplexity');
 const videoSettingsGroup = document.getElementById('videoSettingsGroup');
 const voiceSettingsGroup = document.getElementById('voiceSettingsGroup');
 const aspectRatio = document.getElementById('aspectRatio');
 const videoModel = document.getElementById('videoModel');
 const videoResolution = document.getElementById('videoResolution');
 const videoAspectRatio = document.getElementById('videoAspectRatio');
+const videoDurationGroup = document.getElementById('videoDurationGroup');
+const videoDuration = document.getElementById('videoDuration');
 const voiceName = document.getElementById('voiceName');
 const ttsModel = document.getElementById('ttsModel');
 const voiceNameB = document.getElementById('voiceNameB');
@@ -76,7 +81,10 @@ let lastGeneratedVideoUUID = null; // 마지막 생성된 비디오 UUID 저장
 let lastVideoResolution = null; // 마지막 생성된 비디오 해상도 저장
 let lastVideoModel = null; // 마지막 생성에 사용한 Veo 모델 저장
 let lastOmniExtensionCount = 0;
+let lastOmniCanExtend = false;
+let lastOmniCumulativeDuration = 10;
 let lastImageSessionId = null; // 마지막 이미지 생성 세션 ID (Multi-turn용)
+let lastImageSessionProvider = null; // 마지막 이미지 세션 제공자 ('gemini' 또는 'openai')
 let isSettingsVisible = false;
 let lastOperationType = null;
 
@@ -93,16 +101,26 @@ let modelConfig = {
     lite_model_alias: 'Nano Banana 2 Lite',
     pro_model_alias: 'Nano Banana Pro',
     advanced_model_alias: 'Nano Banana Pro',
+    openai_sunburst_model: 'gpt-image-2.6-sunburst',
+    openai_sunburst_model_alias: 'GPT Image 2.6 Sunburst',
+    openai_flare_model: 'gpt-image-2.6-flare',
+    openai_flare_model_alias: 'GPT Image 2.6 Flare',
+    openai_image_models: ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare'],
     video_standard_model: 'veo-3.1-generate-preview',
     video_fast_model: 'veo-3.1-fast-generate-preview',
     video_lite_model: 'veo-3.1-lite-generate-preview',
-    video_omni_model: 'gemini-omni-1.1-flash',
-    video_default_model: 'gemini-omni-1.1-flash',
+    video_omni_model: 'gemini-omni-1.2-flash',
+    video_default_model: 'gemini-omni-1.2-flash',
     video_model_aliases: {
         'veo-3.1-generate-preview': 'Veo 3.1 Standard Preview',
         'veo-3.1-fast-generate-preview': 'Veo 3.1 Fast Preview',
         'veo-3.1-lite-generate-preview': 'Veo 3.1 Lite Preview',
-        'gemini-omni-1.1-flash': 'Gemini Omni 1.1 Flash'
+        'gemini-omni-1.2-flash': 'Gemini Omni 1.2 Flash'
+    },
+    video_omni_duration_range: {
+        min: 3,
+        max: 15,
+        default: 10
     },
     pricing: {
         image_output: {
@@ -111,23 +129,31 @@ let modelConfig = {
             'gemini-3.1-flash-lite-image': {'1K': 0.0336},
             'gemini-3-pro-image': {'1K': 0.134, '2K': 0.134, '4K': 0.24}
         },
+        openai_image: {
+            models: ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare'],
+            text_input_per_million_tokens: 5.00,
+            image_input_per_million_tokens: 8.00,
+            image_output_per_million_tokens: 30.00,
+            updated_at: '2026-11-22',
+            source_url: 'https://developers.openai.com/api/docs/pricing'
+        },
         video_per_second: {
             'veo-3.1-generate-preview': {'720p': 0.40, '1080p': 0.40, '4k': 0.60},
             'veo-3.1-fast-generate-preview': {'720p': 0.10, '1080p': 0.12, '4k': 0.30},
             'veo-3.1-lite-generate-preview': {'720p': 0.05, '1080p': 0.08},
-            'gemini-omni-1.1-flash': {'720p': 0.10}
+            'gemini-omni-1.2-flash': {'360p': 0.023, '720p': 0.07, '1080p': 0.104, '4k': 0.209}
         },
         video_durations_seconds: {
             'veo-3.1-generate-preview': 8,
             'veo-3.1-fast-generate-preview': 8,
             'veo-3.1-lite-generate-preview': 8,
-            'gemini-omni-1.1-flash': 10
+            'gemini-omni-1.2-flash': 10
         },
         omni: {
-            model: 'gemini-omni-1.1-flash',
+            model: 'gemini-omni-1.2-flash',
             input_per_million_tokens: 1.50,
             text_output_per_million_tokens: 9.00,
-            video_output_per_million_tokens: 17.50,
+            video_output_per_million_tokens: 12.00,
             tokens_per_second_720p: 5792
         },
         tts: null,
@@ -135,6 +161,29 @@ let modelConfig = {
         source_url: 'https://ai.google.dev/gemini-api/docs/pricing'
     }
 };
+
+function isOpenAIImageModel(model) {
+    const models = modelConfig.openai_image_models || [
+        modelConfig.openai_sunburst_model,
+        modelConfig.openai_flare_model
+    ];
+    return models.includes(model);
+}
+
+function populateVideoDurations() {
+    if (!videoDuration) return;
+    const range = modelConfig.video_omni_duration_range || {min: 3, max: 15, default: 10};
+    const prevValue = Number(videoDuration.value);
+    const selectedValue = (prevValue >= range.min && prevValue <= range.max) ? prevValue : range.default;
+    videoDuration.innerHTML = '';
+    for (let sec = range.min; sec <= range.max; sec++) {
+        const option = document.createElement('option');
+        option.value = String(sec);
+        option.textContent = t('settings.seconds', {sec});
+        option.selected = sec === selectedValue;
+        videoDuration.appendChild(option);
+    }
+}
 
 // 서버에서 모델 설정 로드
 async function loadModelConfig() {
@@ -149,22 +198,19 @@ async function loadModelConfig() {
     // 이미지 모델 옵션 업데이트. Nano Banana 2.1을 기본값으로 사용한다.
     const imageModelSelect = document.getElementById('imageModel');
     imageModelSelect.innerHTML = '';
-    const nano21Opt = document.createElement('option');
-    nano21Opt.value = modelConfig.nano_banana_21_model;
-    nano21Opt.textContent = modelConfig.nano_banana_21_model_alias;
-    imageModelSelect.appendChild(nano21Opt);
-    const stdOpt = document.createElement('option');
-    stdOpt.value = modelConfig.standard_model;
-    stdOpt.textContent = modelConfig.standard_model_alias;
-    imageModelSelect.appendChild(stdOpt);
-    const liteOpt = document.createElement('option');
-    liteOpt.value = modelConfig.lite_model;
-    liteOpt.textContent = modelConfig.lite_model_alias;
-    imageModelSelect.appendChild(liteOpt);
-    const advOpt = document.createElement('option');
-    advOpt.value = modelConfig.advanced_model;
-    advOpt.textContent = modelConfig.advanced_model_alias;
-    imageModelSelect.appendChild(advOpt);
+    [
+        [modelConfig.nano_banana_21_model, modelConfig.nano_banana_21_model_alias],
+        [modelConfig.standard_model, modelConfig.standard_model_alias],
+        [modelConfig.lite_model, modelConfig.lite_model_alias],
+        [modelConfig.advanced_model, modelConfig.advanced_model_alias],
+        [modelConfig.openai_sunburst_model, modelConfig.openai_sunburst_model_alias],
+        [modelConfig.openai_flare_model, modelConfig.openai_flare_model_alias]
+    ].forEach(([value, label]) => {
+        const opt = document.createElement('option');
+        opt.value = value;
+        opt.textContent = label;
+        imageModelSelect.appendChild(opt);
+    });
     imageModelSelect.value = modelConfig.image_default_model;
 
     // 비디오 모델 옵션 업데이트. Omni를 기본값으로 사용한다.
@@ -181,6 +227,7 @@ async function loadModelConfig() {
         option.selected = model === modelConfig.video_default_model;
         videoModel.appendChild(option);
     });
+    populateVideoDurations();
     updateVideoOptions();
     if (modelConfig.tts_model_aliases) {
         ttsModel.replaceChildren(...Object.entries(modelConfig.tts_model_aliases).map(([model, label]) => new Option(label, model)));
@@ -202,8 +249,28 @@ function updateEstimatedCost() {
     const operation = operationType.value;
     const pricing = modelConfig.pricing;
     pricingSummary.style.display = 'block';
+    pricingSourceLink.href = pricing.source_url;
 
     if (operation === 'text-to-image' || operation === 'image-to-image') {
+        if (isOpenAIImageModel(imageModel.value)) {
+            const openaiPricing = pricing.openai_image;
+            if (openaiPricing) {
+                pricingSourceLink.href = openaiPricing.source_url;
+                pricingValue.textContent = t('pricing.perMillionOutput', {
+                    price: formatUsd(openaiPricing.image_output_per_million_tokens)
+                });
+                pricingDetail.textContent = t('pricing.openaiImageDetail', {
+                    textInput: formatUsd(openaiPricing.text_input_per_million_tokens),
+                    imageInput: formatUsd(openaiPricing.image_input_per_million_tokens),
+                    output: formatUsd(openaiPricing.image_output_per_million_tokens),
+                    date: openaiPricing.updated_at
+                });
+            } else {
+                pricingValue.textContent = t('pricing.na');
+                pricingDetail.textContent = '';
+            }
+            return;
+        }
         const price = pricing.image_output[imageModel.value]?.[imageResolution.value];
         pricingValue.textContent = price === undefined ? t('pricing.na') : t('pricing.perImage', {price: formatUsd(price)});
         pricingDetail.textContent = t('pricing.imageDetail', {date: pricing.updated_at});
@@ -212,8 +279,11 @@ function updateEstimatedCost() {
 
     if (operation === 'text-to-video' || operation === 'image-to-video') {
         const perSecond = pricing.video_per_second[videoModel.value]?.[videoResolution.value];
-        const durationSeconds = pricing.video_durations_seconds[videoModel.value] || 8;
-        if (videoModel.value === modelConfig.video_omni_model) {
+        const isOmni = videoModel.value === modelConfig.video_omni_model;
+        const durationSeconds = isOmni
+            ? (Number(videoDuration?.value) || pricing.video_durations_seconds[videoModel.value] || 10)
+            : (pricing.video_durations_seconds[videoModel.value] || 8);
+        if (isOmni) {
             const omni = pricing.omni;
             pricingValue.textContent = perSecond === undefined
                 ? t('pricing.perMillionOutput', {price: formatUsd(omni.video_output_per_million_tokens)})
@@ -405,7 +475,7 @@ function updateMaxFiles() {
     const operation = operationType.value;
     
     if (operation === 'image-to-image') {
-        MAX_FILES = 14;
+        MAX_FILES = isOpenAIImageModel(imageModel.value) ? 16 : 14;
         setI18n(fileInputCardTitle, 'file.title', {n: MAX_FILES});
         log(t('log.maxFilesChanged', {n: MAX_FILES}));
     } else if (operation === 'image-to-video') {
@@ -440,6 +510,10 @@ function updateVideoOptions() {
         videoResolution.appendChild(option);
     });
 
+    if (videoDurationGroup) {
+        videoDurationGroup.style.display = isOmni ? 'block' : 'none';
+    }
+
     if (operationType.value === 'image-to-video') {
         updateMaxFiles();
         if (selectedFiles.length > MAX_FILES) {
@@ -455,13 +529,12 @@ function updateVideoOptions() {
 function updateResolutionVisibility() {
     const operation = operationType.value;
     const selectedModel = imageModel.value;
+    const isOpenAI = isOpenAIImageModel(selectedModel);
+    const isImageOp = (operation === 'text-to-image' || operation === 'image-to-image');
     
-    // text-to-image 또는 image-to-image일 때 해상도 표시 (두 모델 모두 지원)
-    if (operation === 'text-to-image' || operation === 'image-to-image') {
-        imageResolutionGroup.style.display = 'block';
-    } else {
-        imageResolutionGroup.style.display = 'none';
-    }
+    // text-to-image 또는 image-to-image일 때 해상도 표시
+    imageResolutionGroup.style.display = isImageOp ? 'block' : 'none';
+    openaiImageOptionsGroup.style.display = (isImageOp && isOpenAI) ? 'block' : 'none';
     
     // 해상도 옵션 동적 업데이트
     const prevResolution = imageResolution.value;
@@ -470,13 +543,19 @@ function updateResolutionVisibility() {
     const isNano21 = (selectedModel === modelConfig.nano_banana_21_model);
     const isLite = (selectedModel === modelConfig.lite_model);
 
-    // Nano Banana 2 Lite는 1K 해상도만 지원
-    const resolutions = isLite
-        ? [{v:'1K',t:'1K'}]
-        : (isAdvanced || isNano21)
-            ? [{v:'1K',t:'1K'},{v:'2K',t:'2K'},{v:'4K',t:'4K'}]
-            : [{v:'0.5K',t:'0.5K'},{v:'1K',t:'1K'},{v:'2K',t:'2K'},{v:'4K',t:'4K'}];
-    const defaultRes = isLite ? '1K' : '2K';
+    // Nano Banana 2 Lite는 1K 해상도만 지원, OpenAI GPT Image 2.6은 Auto/1K/2K/4K 지원
+    const resolutions = isOpenAI
+        ? [{v:'auto',t:'Auto'},{v:'1K',t:'1K'},{v:'2K',t:'2K'},{v:'4K',t:'4K'}]
+        : isLite
+            ? [{v:'1K',t:'1K'}]
+            : (isAdvanced || isNano21)
+                ? [{v:'1K',t:'1K'},{v:'2K',t:'2K'},{v:'4K',t:'4K'}]
+                : [{v:'0.5K',t:'0.5K'},{v:'1K',t:'1K'},{v:'2K',t:'2K'},{v:'4K',t:'4K'}];
+    const defaultRes = isOpenAI
+        ? (operation === 'image-to-image' ? 'auto' : '1K')
+        : isLite
+            ? '1K'
+            : '2K';
     
     resolutions.forEach(r => {
         const opt = document.createElement('option');
@@ -502,7 +581,9 @@ function updateResolutionVisibility() {
         {v:'4:1',t:'4:1'},{v:'8:1',t:'8:1'}
     ];
     
-    const allRatios = isNano21
+    const allRatios = isOpenAI
+        ? [...baseRatios, {v:'4:5',t:'4:5'}, {v:'5:4',t:'5:4'}, {v:'9:21',t:'9:21'}]
+        : isNano21
         ? [...baseRatios, ...extraRatios, {v:'4:5',t:'4:5'}, {v:'5:4',t:'5:4'}, {v:'9:21',t:'9:21'}]
         : isAdvanced
         ? [
@@ -533,6 +614,7 @@ function updateUIForOperation() {
     // 작업 유형 변경 시 이미지 세션 초기화
     if (lastOperationType && lastOperationType !== operation) {
         lastImageSessionId = null;
+        lastImageSessionProvider = null;
     }
     lastOperationType = operation;
     
@@ -547,6 +629,8 @@ function updateUIForOperation() {
     lastVideoResolution = null;
     lastVideoModel = null;
     lastOmniExtensionCount = 0;
+    lastOmniCanExtend = false;
+    lastOmniCumulativeDuration = 10;
     
     // 파일 입력 표시 여부
     if (operation === 'image-to-image' || operation === 'image-to-video') {
@@ -576,6 +660,7 @@ function updateUIForOperation() {
     // 해상도 옵션 표시 여부 업데이트
     updateResolutionVisibility();
     if (operation === 'text-to-video' || operation === 'image-to-video') {
+        populateVideoDurations();
         updateVideoOptions();
     }
     
@@ -589,6 +674,12 @@ operationType.addEventListener('change', updateUIForOperation);
 
 // 이미지 모델 변경 시
 imageModel.addEventListener('change', () => {
+    const nextProvider = isOpenAIImageModel(imageModel.value) ? 'openai' : 'gemini';
+    if (lastImageSessionId && lastImageSessionProvider && lastImageSessionProvider !== nextProvider) {
+        lastImageSessionId = null;
+        lastImageSessionProvider = null;
+        updateSessionUI();
+    }
     updateMaxFiles();
     updateResolutionVisibility();
     // 파일이 이미 선택되어 있고 MAX_FILES를 초과하는 경우 처리
@@ -601,6 +692,9 @@ imageModel.addEventListener('change', () => {
 
 videoModel.addEventListener('change', updateVideoOptions);
 videoResolution.addEventListener('change', updateEstimatedCost);
+if (videoDuration) {
+    videoDuration.addEventListener('change', updateEstimatedCost);
+}
 imageResolution.addEventListener('change', updateEstimatedCost);
 
 // 파일 선택
@@ -709,6 +803,7 @@ async function executeOperation(isNew = false) {
             // 세션 ID 저장 (Text to Image, Image to Image인 경우)
             if ((operation === 'text-to-image' || operation === 'image-to-image') && result.session_id) {
                 lastImageSessionId = result.session_id;
+                lastImageSessionProvider = isOpenAIImageModel(imageModel.value) ? 'openai' : 'gemini';
                 log(t('log.sessionSaved', {id: lastImageSessionId}));
                 updateSessionUI();
             }
@@ -759,6 +854,7 @@ executeBtn.addEventListener('click', async () => {
 newSessionBtn.addEventListener('click', async () => {
     // 세션 초기화
     lastImageSessionId = null;
+    lastImageSessionProvider = null;
     updateSessionUI();
     
     // 새로 만들기 모드로 실행
@@ -773,6 +869,10 @@ async function executeTextToImage(prompt, aspectRatio, model, resolution, isNew 
     formData.append('model', model);
     formData.append('resolution', resolution);
     formData.append('is_new', isNew);
+    if (isOpenAIImageModel(model)) {
+        formData.append('quality', imageQuality.value);
+        formData.append('complexity', imageComplexity.value);
+    }
 
     // Multi-turn 모드: 세션 ID 전달
     if (!isNew && lastImageSessionId) {
@@ -802,6 +902,10 @@ async function executeImageToImage(prompt, files, model, resolution, isNew = tru
     formData.append('model', model);
     formData.append('resolution', resolution);
     formData.append('is_new', isNew);
+    if (isOpenAIImageModel(model)) {
+        formData.append('quality', imageQuality.value);
+        formData.append('complexity', imageComplexity.value);
+    }
 
     // Multi-turn 모드: 세션 ID 전달 (파일은 전송하지 않음)
     if (!isNew && lastImageSessionId) {
@@ -838,6 +942,9 @@ async function executeTextToVideo(prompt, model, resolution, aspectRatio) {
     formData.append('model', model);
     formData.append('resolution', resolution);
     formData.append('aspect_ratio', aspectRatio);
+    if (model === modelConfig.video_omni_model && videoDuration?.value) {
+        formData.append('duration', videoDuration.value);
+    }
     
     const result = await executeVideoJob('/api/video-jobs/text-to-video', formData);
         
@@ -848,6 +955,8 @@ async function executeTextToVideo(prompt, model, resolution, aspectRatio) {
         lastVideoResolution = resolution;
         lastVideoModel = result.model || model;
         lastOmniExtensionCount = result.extension_count || 0;
+        lastOmniCanExtend = result.can_extend !== undefined ? Boolean(result.can_extend) : (lastOmniExtensionCount < 3);
+        lastOmniCumulativeDuration = result.cumulative_duration_seconds || Number(videoDuration?.value) || 10;
         log(`Saved video UUID: ${lastGeneratedVideoUUID}, model: ${lastVideoModel}, resolution: ${lastVideoResolution}`);
     } else {
         log(`No video_uuid in response`);
@@ -870,6 +979,9 @@ async function executeImageToVideo(prompt, files, model, resolution, aspectRatio
     
     formData.append('resolution', resolution);
     formData.append('aspect_ratio', aspectRatio);
+    if (model === modelConfig.video_omni_model && videoDuration?.value) {
+        formData.append('duration', videoDuration.value);
+    }
     
     const result = await executeVideoJob('/api/video-jobs/image-to-video', formData);
         
@@ -880,6 +992,8 @@ async function executeImageToVideo(prompt, files, model, resolution, aspectRatio
         lastVideoResolution = resolution;
         lastVideoModel = result.model || model;
         lastOmniExtensionCount = result.extension_count || 0;
+        lastOmniCanExtend = result.can_extend !== undefined ? Boolean(result.can_extend) : (lastOmniExtensionCount < 3);
+        lastOmniCumulativeDuration = result.cumulative_duration_seconds || Number(videoDuration?.value) || 10;
         log(`Saved video UUID: ${lastGeneratedVideoUUID}, model: ${lastVideoModel}, resolution: ${lastVideoResolution}`);
     } else {
         log(`No video_uuid in response`);
@@ -905,6 +1019,10 @@ async function executeVideoExtension(prompt, videoUUID, resolution, aspectRatio)
         lastGeneratedVideoUUID = result.video_uuid;
         if (result.model === modelConfig.video_omni_model) {
             lastOmniExtensionCount = result.extension_count || 0;
+            lastOmniCanExtend = result.can_extend !== undefined ? Boolean(result.can_extend) : (lastOmniExtensionCount < 3);
+            if (result.cumulative_duration_seconds) {
+                lastOmniCumulativeDuration = result.cumulative_duration_seconds;
+            }
         }
         // 확장 시 해상도는 동일하게 유지됨
         log(`Saved extended video UUID: ${lastGeneratedVideoUUID}, resolution: ${lastVideoResolution}`);
@@ -1060,11 +1178,11 @@ function displayResult(result, operation) {
             const canExtendVeo = lastVideoResolution === '720p'
                 && [modelConfig.video_standard_model, modelConfig.video_fast_model]
                     .includes(lastVideoModel);
-            const canContinue = (isOmni && lastOmniExtensionCount < 3) || canExtendVeo;
+            const canContinue = (isOmni && lastOmniCanExtend) || canExtendVeo;
             if (canContinue) {
                 const actionTitle = isOmni ? t('result.omniExtendTitle') : t('result.veoExtendTitle');
                 const actionHelp = isOmni
-                    ? t('result.omniExtendHelp', {sec: 10 + lastOmniExtensionCount * 10})
+                    ? t('result.omniExtendHelp', {sec: lastOmniCumulativeDuration})
                     : t('result.veoExtendHelp');
                 content += `
                     <div class="card mt-3">
@@ -1118,10 +1236,10 @@ function displayResult(result, operation) {
     resultContent.innerHTML = content;
     resultCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
     
-    // 비디오 확장 버튼 이벤트 리스너 추가 (720p인 경우만)
+    // 비디오 확장 버튼 이벤트 리스너 추가
     if (fileType === 'video'
         && (operation === 'text-to-video' || operation === 'image-to-video')
-        && ((lastVideoModel === modelConfig.video_omni_model && lastOmniExtensionCount < 3)
+        && ((lastVideoModel === modelConfig.video_omni_model && lastOmniCanExtend)
             || (lastVideoResolution === '720p'
                 && [modelConfig.video_standard_model, modelConfig.video_fast_model]
                     .includes(lastVideoModel)))) {
@@ -1456,6 +1574,7 @@ async function editViewerImage(targetOperation) {
         // 이미지 편집인 경우 새 편집 세션 시작
         if (targetOperation === 'image-to-image') {
             lastImageSessionId = null;
+            lastImageSessionProvider = null;
             updateSessionUI();
         }
 
@@ -1524,6 +1643,7 @@ const langSelect = document.getElementById('langSelect');
 langSelect.value = currentLang;
 langSelect.addEventListener('change', () => {
     setLang(langSelect.value);
+    populateVideoDurations();
     updateEstimatedCost();
     if (selectedFiles.length > 0) {
         updateImagePreview();

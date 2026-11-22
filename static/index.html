@@ -160,26 +160,57 @@
                             </select>
                         </div>
 
+                        <!-- OpenAI 이미지 모델 전용 옵션 -->
+                        <div id="openaiImageOptionsGroup" style="display: none;">
+                            <div class="row">
+                                <div class="col-md-6 mb-4">
+                                    <label class="form-label fw-bold text-dark" for="imageQuality" data-i18n="settings.imageQuality">Image Quality</label>
+                                    <select class="form-select" id="imageQuality">
+                                        <option value="auto" selected>auto</option>
+                                        <option value="low">low</option>
+                                        <option value="medium">medium</option>
+                                        <option value="high">high</option>
+                                        <option value="xhigh">xhigh</option>
+                                        <option value="max">max</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-6 mb-4">
+                                    <label class="form-label fw-bold text-dark" for="imageComplexity" data-i18n="settings.imageComplexity">Complexity</label>
+                                    <select class="form-select" id="imageComplexity">
+                                        <option value="low">low</option>
+                                        <option value="medium">medium</option>
+                                        <option value="high" selected>high</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+
                         <!-- 비디오 설정 -->
                         <div id="videoSettingsGroup" style="display: none;">
                             <div class="row">
-                                <div class="col-md-4 mb-4">
+                                <div class="col-md-6 mb-4">
                                     <label class="form-label fw-bold text-dark" data-i18n="settings.videoModel">Video Model</label>
                                     <select class="form-select" id="videoModel">
                                         <!-- 서버 config API에서 동적으로 로드 -->
                                     </select>
                                 </div>
-                                <div class="col-md-4 mb-4">
+                                <div class="col-md-6 mb-4">
                                     <label class="form-label fw-bold text-dark" data-i18n="settings.videoResolution">Video Resolution</label>
                                     <select class="form-select" id="videoResolution">
                                         <!-- 모델에 따라 동적으로 업데이트 -->
                                     </select>
                                 </div>
-                                <div class="col-md-4 mb-4">
+                                <div class="col-md-6 mb-4">
                                     <label class="form-label fw-bold text-dark" data-i18n="settings.videoRatio">Video Aspect Ratio</label>
                                     <select class="form-select" id="videoAspectRatio">
                                         <option value="16:9" data-i18n="settings.landscape">16:9 (Landscape)</option>
                                         <option value="9:16" selected data-i18n="settings.portrait">9:16 (Portrait)</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-6 mb-4" id="videoDurationGroup" style="display: none;">
+                                    <label class="form-label fw-bold text-dark" for="videoDuration" data-i18n="settings.videoDuration">Video Duration</label>
+                                    <select class="form-select" id="videoDuration">
+                                        <!-- Omni 모델 선택 시 3~15초 동적 로드 -->
                                     </select>
                                 </div>
                             </div>

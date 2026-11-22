@@ -1,14 +1,17 @@
 import base64
 import json
+import tempfile
 import threading
 import unittest
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 import httpx
-from fastapi import UploadFile
+from fastapi import HTTPException, UploadFile
 from google import genai
+from PIL import Image
 
 import app
 
@@ -293,6 +296,364 @@ class ImageEndpointTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertEqual(len(worker_threads), 2)
         self.assertTrue(all(worker != event_loop_thread for worker in worker_threads))
+
+
+def make_image_bytes(width: int, height: int, image_format: str = "PNG") -> bytes:
+    buffer = BytesIO()
+    Image.new("RGB", (width, height), color=(120, 180, 240)).save(buffer, format=image_format)
+    return buffer.getvalue()
+
+
+class OpenAIImageGenerationTests(unittest.TestCase):
+    def test_all_preset_sizes_satisfy_openai_constraints(self):
+        for resolution, ratios in app.OPENAI_IMAGE_SIZE_MAP.items():
+            for ratio_key, size_str in ratios.items():
+                with self.subTest(resolution=resolution, ratio=ratio_key):
+                    width, height = map(int, size_str.split("x"))
+                    self.assertEqual(width % 16, 0)
+                    self.assertEqual(height % 16, 0)
+                    self.assertLessEqual(max(width, height), app.OPENAI_IMAGE_MAX_EDGE)
+                    self.assertGreaterEqual(width * height, app.OPENAI_IMAGE_MIN_PIXELS)
+                    self.assertLessEqual(width * height, app.OPENAI_IMAGE_MAX_PIXELS)
+                    self.assertGreaterEqual(width / height, 1 / 3)
+                    self.assertLessEqual(width / height, 3.0)
+
+    def test_resolve_openai_image_size_from_input_image(self):
+        landscape_png = make_image_bytes(1600, 900, "PNG")
+        size_2k = app.resolve_openai_image_size("2K", input_images=[(landscape_png, "image/png")])
+        width, height = map(int, size_2k.split("x"))
+        self.assertEqual(width % 16, 0)
+        self.assertEqual(height % 16, 0)
+        self.assertGreater(width, height)
+        self.assertLessEqual(width * height, app.OPENAI_IMAGE_MAX_PIXELS)
+
+        self.assertEqual(app.resolve_openai_image_size("auto", aspect_ratio="16:9"), "auto")
+
+        extreme_png = make_image_bytes(1000, 100, "PNG")
+        self.assertEqual(
+            app.resolve_openai_image_size("1K", input_images=[(extreme_png, "image/png")]),
+            "auto",
+        )
+
+    def test_openai_generate_omits_response_format_and_decodes_b64(self):
+        png_bytes = make_image_bytes(64, 64, "PNG")
+        b64_payload = base64.b64encode(png_bytes).decode("ascii")
+        client = Mock()
+        client.images.generate.return_value = SimpleNamespace(
+            output_format="png",
+            data=[SimpleNamespace(b64_json=b64_payload)],
+        )
+
+        for model in (app.OPENAI_SUNBURST_MODEL, app.OPENAI_FLARE_MODEL):
+            with self.subTest(model=model):
+                image_bytes, mime_type = app.generate_image_via_openai(
+                    client,
+                    model,
+                    "a studio photo",
+                    aspect_ratio="16:9",
+                    resolution="1K",
+                    quality="high",
+                    complexity="medium",
+                )
+                self.assertEqual(image_bytes, png_bytes)
+                self.assertEqual(mime_type, "image/png")
+                kwargs = client.images.generate.call_args.kwargs
+                self.assertEqual(kwargs["model"], model)
+                self.assertEqual(kwargs["size"], "1536x864")
+                self.assertEqual(kwargs["quality"], "high")
+                self.assertEqual(kwargs["complexity"], "medium")
+                self.assertEqual(kwargs["output_format"], "png")
+                self.assertNotIn("response_format", kwargs)
+
+    def test_openai_edit_supports_multiple_images_and_converts_bmp(self):
+        png_bytes = make_image_bytes(64, 64, "PNG")
+        bmp_bytes = make_image_bytes(64, 64, "BMP")
+        out_bytes = make_image_bytes(64, 64, "PNG")
+        client = Mock()
+        client.images.edit.return_value = SimpleNamespace(
+            output_format="png",
+            data=[SimpleNamespace(b64_json=base64.b64encode(out_bytes).decode("ascii"))],
+        )
+
+        image_bytes, mime_type = app.generate_image_via_openai(
+            client,
+            app.OPENAI_SUNBURST_MODEL,
+            "combine images",
+            input_images=[(png_bytes, "image/png"), (bmp_bytes, "image/bmp")],
+            resolution="auto",
+            quality="xhigh",
+            complexity="high",
+        )
+        self.assertEqual(image_bytes, out_bytes)
+        self.assertEqual(mime_type, "image/png")
+        kwargs = client.images.edit.call_args.kwargs
+        self.assertEqual(len(kwargs["image"]), 2)
+        self.assertEqual(kwargs["image"][0][2], "image/png")
+        self.assertEqual(kwargs["image"][1][2], "image/png")
+        self.assertEqual(kwargs["size"], "auto")
+        self.assertNotIn("response_format", kwargs)
+
+    def test_openai_invalid_options_raise_400(self):
+        client = Mock()
+        with self.assertRaises(HTTPException) as ctx:
+            app.generate_image_via_openai(client, app.OPENAI_FLARE_MODEL, "test", quality="invalid")
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        with self.assertRaises(HTTPException) as ctx:
+            app.generate_image_via_openai(client, app.OPENAI_FLARE_MODEL, "test", complexity="extreme")
+        self.assertEqual(ctx.exception.status_code, 400)
+
+
+class OpenAIImageEndpointTests(unittest.IsolatedAsyncioTestCase):
+    async def test_openai_endpoints_and_multiturn_session(self):
+        first_png = make_image_bytes(64, 64, "PNG")
+        second_png = make_image_bytes(64, 64, "PNG")
+        fake_client = Mock()
+        fake_client.images.generate.return_value = SimpleNamespace(
+            output_format="png",
+            data=[SimpleNamespace(b64_json=base64.b64encode(first_png).decode("ascii"))],
+        )
+        fake_client.images.edit.return_value = SimpleNamespace(
+            output_format="png",
+            data=[SimpleNamespace(b64_json=base64.b64encode(second_png).decode("ascii"))],
+        )
+
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            patch.object(app, "OUTPUTS_DIR", Path(tmpdir)),
+            patch.object(app, "get_openai_client", return_value=fake_client),
+            patch.dict(app.image_chat_sessions, {}, clear=True),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app.app), base_url="http://test",
+            ) as client:
+                config = (await client.get("/api/config")).json()
+                self.assertEqual(config["openai_sunburst_model"], "gpt-image-2.6-sunburst")
+                self.assertEqual(config["openai_flare_model"], "gpt-image-2.6-flare")
+                self.assertEqual(config["video_omni_model"], "gemini-omni-1.2-flash")
+                self.assertEqual(config["video_default_model"], "gemini-omni-1.2-flash")
+
+                # 1턴: Text to Image 생성
+                resp1 = await client.post(
+                    "/api/text-to-image",
+                    data={
+                        "prompt": "red apple",
+                        "aspect_ratio": "16:9",
+                        "model": app.OPENAI_SUNBURST_MODEL,
+                        "resolution": "1K",
+                        "quality": "high",
+                        "complexity": "high",
+                    },
+                )
+                self.assertEqual(resp1.status_code, 200, resp1.text)
+                session_id = resp1.json()["session_id"]
+                self.assertEqual(fake_client.images.generate.call_count, 1)
+
+                # 2턴: 동일 세션 멀티턴 편집 -> images.edit 호출
+                resp2 = await client.post(
+                    "/api/text-to-image",
+                    data={
+                        "prompt": "make it green",
+                        "model": app.OPENAI_SUNBURST_MODEL,
+                        "resolution": "1K",
+                        "is_new": "false",
+                        "session_id": session_id,
+                    },
+                )
+                self.assertEqual(resp2.status_code, 200, resp2.text)
+                self.assertEqual(resp2.json()["session_id"], session_id)
+                self.assertEqual(fake_client.images.edit.call_count, 1)
+                self.assertEqual(fake_client.images.edit.call_args.kwargs["image"][0][1], first_png)
+
+                # 제공자 불일치 세션 이어가기 -> 409 오류
+                resp_conflict = await client.post(
+                    "/api/text-to-image",
+                    data={
+                        "prompt": "switch to gemini",
+                        "model": app.NANO_BANANA_21_MODEL,
+                        "is_new": "false",
+                        "session_id": session_id,
+                    },
+                )
+                self.assertEqual(resp_conflict.status_code, 409)
+
+                # Image to Image 신규 생성 (Flare)
+                resp_i2i = await client.post(
+                    "/api/image-to-image",
+                    data={
+                        "prompt": "add sunset",
+                        "model": app.OPENAI_FLARE_MODEL,
+                        "resolution": "auto",
+                        "quality": "medium",
+                        "complexity": "low",
+                    },
+                    files={"files": ("input.png", first_png, "image/png")},
+                )
+                self.assertEqual(resp_i2i.status_code, 200, resp_i2i.text)
+                self.assertEqual(fake_client.images.edit.call_args.kwargs["model"], app.OPENAI_FLARE_MODEL)
+                self.assertEqual(fake_client.images.edit.call_args.kwargs["complexity"], "low")
+
+
+class OmniVideoModelTests(unittest.TestCase):
+    def test_omni_default_model_and_pricing_updated_to_12_flash(self):
+        self.assertEqual(app.OMNI_MODEL, "gemini-omni-1.2-flash")
+        self.assertEqual(app.VEO_DEFAULT_MODEL, "gemini-omni-1.2-flash")
+        self.assertEqual(app.VEO_MODELS[app.OMNI_MODEL], "Gemini Omni 1.2 Flash")
+        self.assertEqual(app.OMNI_VIDEO_OUTPUT_PRICE_PER_MILLION_TOKENS, 12.00)
+        self.assertEqual(app.VIDEO_PRICES_PER_SECOND[app.OMNI_MODEL]["720p"], 0.07)
+
+    def test_generate_omni_video_sync_calls_12_flash(self):
+        fake_client = Mock()
+        completed = SimpleNamespace(
+            id="omni-job-1",
+            status="completed",
+            output_video=SimpleNamespace(
+                data=base64.b64encode(b"fake-mp4").decode("ascii"),
+                uri=None,
+            ),
+        )
+        fake_client.interactions.create.return_value = completed
+
+        with patch.object(app.genai, "Client", return_value=fake_client):
+            interaction_id, video_bytes = app._generate_omni_video_sync(
+                prompt="ocean waves",
+                resolution="720p",
+                aspect_ratio="16:9",
+            )
+
+        self.assertEqual(interaction_id, "omni-job-1")
+        self.assertEqual(video_bytes, b"fake-mp4")
+        kwargs = fake_client.interactions.create.call_args.kwargs
+        self.assertEqual(kwargs["model"], "gemini-omni-1.2-flash")
+        self.assertTrue(kwargs["background"])
+        self.assertEqual(kwargs["extra_body"]["response_format"], {
+            "type": "video",
+            "delivery": "inline",
+            "aspect_ratio": "16:9",
+            "resolution": "720p",
+            "duration": "10s",
+        })
+
+    def test_omni_duration_validation_accepts_3_to_15_and_rejects_out_of_range(self):
+        self.assertEqual(app.validate_veo_options(app.OMNI_MODEL, "720p", 3), 3)
+        self.assertEqual(app.validate_veo_options(app.OMNI_MODEL, "720p", 15), 15)
+        self.assertEqual(app.validate_veo_options(app.OMNI_MODEL, "720p", None), 10)
+        for invalid in (2, 16, 0, -1):
+            with self.subTest(duration=invalid), self.assertRaises(HTTPException) as ctx:
+                app.validate_veo_options(app.OMNI_MODEL, "720p", invalid)
+            self.assertEqual(ctx.exception.status_code, 400)
+
+
+class OmniVideoEndpointTests(unittest.IsolatedAsyncioTestCase):
+    async def test_omni_custom_duration_and_extension_limit(self):
+        captured_durations: list[int] = []
+
+        def fake_omni_sync(
+            prompt,
+            resolution,
+            aspect_ratio,
+            input_images=None,
+            previous_interaction_id=None,
+            duration_seconds=10,
+        ):
+            captured_durations.append(duration_seconds)
+            return f"omni-job-{len(captured_durations)}", b"fake-mp4-data"
+
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            patch.object(app, "OUTPUTS_DIR", Path(tmpdir)),
+            patch.object(app, "_generate_omni_video_sync", side_effect=fake_omni_sync),
+            patch.dict(app.video_objects_cache, {}, clear=True),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app.app), base_url="http://test",
+            ) as client:
+                config = (await client.get("/api/config")).json()
+                self.assertEqual(config["video_omni_duration_range"], {"min": 3, "max": 15, "default": 10})
+
+                # 범위 밖 길이 거부
+                bad_resp = await client.post(
+                    "/api/text-to-video",
+                    data={"prompt": "test", "model": app.OMNI_MODEL, "resolution": "720p", "duration": "16"},
+                )
+                self.assertEqual(bad_resp.status_code, 400)
+
+                # 초기 15초 생성
+                resp_init = await client.post(
+                    "/api/text-to-video",
+                    data={
+                        "prompt": "ocean sunset",
+                        "model": app.OMNI_MODEL,
+                        "resolution": "720p",
+                        "aspect_ratio": "16:9",
+                        "duration": "15",
+                    },
+                )
+                self.assertEqual(resp_init.status_code, 200, resp_init.text)
+                payload_init = resp_init.json()
+                self.assertEqual(payload_init["duration_seconds"], 15)
+                self.assertEqual(payload_init["cumulative_duration_seconds"], 15)
+                self.assertTrue(payload_init["can_extend"])
+
+                # 1차 연장 (+10초 -> 누적 25초, 추가 연장 가능)
+                resp_ext1 = await client.post(
+                    "/api/extend-video",
+                    data={
+                        "prompt": "continue waves",
+                        "video_uuid": payload_init["video_uuid"],
+                        "resolution": "720p",
+                        "aspect_ratio": "16:9",
+                    },
+                )
+                self.assertEqual(resp_ext1.status_code, 200, resp_ext1.text)
+                payload_ext1 = resp_ext1.json()
+                self.assertEqual(payload_ext1["cumulative_duration_seconds"], 25)
+                self.assertTrue(payload_ext1["can_extend"])
+
+                # 2차 연장 (+10초 -> 누적 35초, 입력 30초 초과로 추가 연장 불가)
+                resp_ext2 = await client.post(
+                    "/api/extend-video",
+                    data={
+                        "prompt": "night sky",
+                        "video_uuid": payload_ext1["video_uuid"],
+                        "resolution": "720p",
+                        "aspect_ratio": "16:9",
+                    },
+                )
+                self.assertEqual(resp_ext2.status_code, 200, resp_ext2.text)
+                payload_ext2 = resp_ext2.json()
+                self.assertEqual(payload_ext2["cumulative_duration_seconds"], 35)
+                self.assertFalse(payload_ext2["can_extend"])
+
+                # 3차 연장 시도 시 400 차단
+                resp_ext3 = await client.post(
+                    "/api/extend-video",
+                    data={
+                        "prompt": "too long",
+                        "video_uuid": payload_ext2["video_uuid"],
+                        "resolution": "720p",
+                        "aspect_ratio": "16:9",
+                    },
+                )
+                self.assertEqual(resp_ext3.status_code, 400)
+
+                # Image to Video에서 커스텀 길이 5초 전달 확인
+                png_bytes = make_image_bytes(64, 64, "PNG")
+                resp_i2v = await client.post(
+                    "/api/image-to-video",
+                    data={
+                        "prompt": "animate gently",
+                        "model": app.OMNI_MODEL,
+                        "resolution": "720p",
+                        "aspect_ratio": "9:16",
+                        "duration": "5",
+                    },
+                    files={"files": ("frame.png", png_bytes, "image/png")},
+                )
+                self.assertEqual(resp_i2v.status_code, 200, resp_i2v.text)
+                self.assertEqual(resp_i2v.json()["cumulative_duration_seconds"], 5)
+
+        self.assertEqual(captured_durations, [15, 10, 10, 5])
 
 
 if __name__ == "__main__":

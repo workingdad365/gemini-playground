@@ -34,6 +34,7 @@ from starlette.datastructures import Headers
 
 from google import genai
 from google.genai import types
+from openai import APIStatusError, OpenAI
 from PIL import Image
 from dotenv import load_dotenv
 
@@ -164,6 +165,17 @@ logger.info("GEMINI_API_KEY loaded successfully")
 os.environ.pop("GOOGLE_API_KEY", None)
 os.environ.pop("GEMINI_API_KEY", None)
 
+# OpenAI API 키 초기화 (선택 사항: OpenAI 이미지 모델 사용 시 필요)
+openai_api_key = os.getenv("OPENAI_API_KEY", "").strip()
+if openai_api_key and any(character.isspace() for character in openai_api_key):
+    logger.error("OPENAI_API_KEY contains whitespace")
+    raise ValueError("OPENAI_API_KEY must contain exactly one API key without whitespace")
+if openai_api_key:
+    logger.info("OPENAI_API_KEY loaded successfully")
+else:
+    logger.info("OPENAI_API_KEY not set; OpenAI image models will be unavailable")
+os.environ.pop("OPENAI_API_KEY", None)
+
 # 모델 설정 (고정 값)
 NANO_BANANA_21_MODEL = "gemini-nano-banana-2.1"
 NANO_BANANA_21_MODEL_ALIAS = "Nano Banana 2.1"
@@ -176,18 +188,27 @@ LITE_MODEL_ALIAS = "Nano Banana 2 Lite"
 ADVANCED_MODEL_ALIAS = "Nano Banana Pro"
 PRO_MODEL = ADVANCED_MODEL
 PRO_MODEL_ALIAS = ADVANCED_MODEL_ALIAS
+OPENAI_SUNBURST_MODEL = "gpt-image-2.6-sunburst"
+OPENAI_SUNBURST_MODEL_ALIAS = "GPT Image 2.6 Sunburst"
+OPENAI_FLARE_MODEL = "gpt-image-2.6-flare"
+OPENAI_FLARE_MODEL_ALIAS = "GPT Image 2.6 Flare"
+OPENAI_IMAGE_MODELS = (OPENAI_SUNBURST_MODEL, OPENAI_FLARE_MODEL)
+OPENAI_IMAGE_QUALITIES = ("auto", "low", "medium", "high", "xhigh", "max")
+OPENAI_IMAGE_COMPLEXITIES = ("low", "medium", "high")
+OPENAI_IMAGE_MAX_FILES = 16
+OPENAI_REQUEST_TIMEOUT_SECONDS = 15 * 60
 logger.info(f"Model config - STANDARD: {STANDARD_MODEL} ({STANDARD_MODEL_ALIAS}), LITE: {LITE_MODEL} ({LITE_MODEL_ALIAS}), ADVANCED: {ADVANCED_MODEL} ({ADVANCED_MODEL_ALIAS})")
 
-# Veo 3.1 모델 설정
+# Veo 3.1 및 Gemini Omni 모델 설정
 VEO_STANDARD_MODEL = "veo-3.1-generate-preview"
 VEO_FAST_MODEL = "veo-3.1-fast-generate-preview"
 VEO_LITE_MODEL = "veo-3.1-lite-generate-preview"
-OMNI_MODEL = "gemini-omni-1.1-flash"
+OMNI_MODEL = "gemini-omni-1.2-flash"
 VEO_MODELS = {
     VEO_STANDARD_MODEL: "Veo 3.1 Standard Preview",
     VEO_FAST_MODEL: "Veo 3.1 Fast Preview",
     VEO_LITE_MODEL: "Veo 3.1 Lite Preview",
-    OMNI_MODEL: "Gemini Omni 1.1 Flash",
+    OMNI_MODEL: "Gemini Omni 1.2 Flash",
 }
 VEO_DEFAULT_MODEL = OMNI_MODEL
 VEO_RESOLUTIONS = {
@@ -197,7 +218,7 @@ VEO_RESOLUTIONS = {
     OMNI_MODEL: {"360p", "720p", "1080p", "4k"},
 }
 
-# Gemini Developer API 유료 등급 표준 가격 (2026-08-28 기준)
+# Gemini Developer API 유료 등급 표준 가격 (2026-08-28 기준, Omni 1.2 Flash는 2026-11 기준)
 IMAGE_OUTPUT_PRICES = {
     # Nano Banana 2.1 표준 이미지 출력 가격 (2026-10-07 기준)
     NANO_BANANA_21_MODEL: {"1K": 0.0336, "2K": 0.0504, "4K": 0.1134},
@@ -205,15 +226,25 @@ IMAGE_OUTPUT_PRICES = {
     LITE_MODEL: {"1K": 0.0336},
     ADVANCED_MODEL: {"1K": 0.134, "2K": 0.134, "4K": 0.24},
 }
+OPENAI_IMAGE_TEXT_INPUT_PRICE_PER_MILLION_TOKENS = 5.00
+OPENAI_IMAGE_IMAGE_INPUT_PRICE_PER_MILLION_TOKENS = 8.00
+OPENAI_IMAGE_OUTPUT_PRICE_PER_MILLION_TOKENS = 30.00
+OPENAI_PRICING_UPDATED_AT = "2026-11-22"
+OPENAI_PRICING_SOURCE_URL = "https://developers.openai.com/api/docs/pricing"
 VIDEO_PRICES_PER_SECOND = {
     VEO_STANDARD_MODEL: {"720p": 0.40, "1080p": 0.40, "4k": 0.60},
     VEO_FAST_MODEL: {"720p": 0.10, "1080p": 0.12, "4k": 0.30},
     VEO_LITE_MODEL: {"720p": 0.05, "1080p": 0.08},
-    OMNI_MODEL: {"720p": 0.10},
+    OMNI_MODEL: {"360p": 0.023, "720p": 0.07, "1080p": 0.104, "4k": 0.209},
 }
 OMNI_INPUT_PRICE_PER_MILLION_TOKENS = 1.50
 OMNI_TEXT_OUTPUT_PRICE_PER_MILLION_TOKENS = 9.00
-OMNI_VIDEO_OUTPUT_PRICE_PER_MILLION_TOKENS = 17.50
+OMNI_VIDEO_OUTPUT_PRICE_PER_MILLION_TOKENS = 12.00
+OMNI_MIN_DURATION_SECONDS = 3
+OMNI_MAX_DURATION_SECONDS = 15
+OMNI_DEFAULT_DURATION_SECONDS = 10
+OMNI_EXTENSION_DURATION_SECONDS = 10
+OMNI_MAX_EXTENDABLE_INPUT_SECONDS = 30
 OMNI_MAX_VIDEO_EXTENSIONS = 3
 OMNI_720P_TOKENS_PER_SECOND = 5_792
 # 동영상 파일 다운로드가 길어질 수 있어 SDK 기본 타임아웃보다 길게 잡는다.
@@ -222,7 +253,7 @@ VIDEO_DURATIONS_SECONDS = {
     VEO_STANDARD_MODEL: 8,
     VEO_FAST_MODEL: 8,
     VEO_LITE_MODEL: 8,
-    OMNI_MODEL: 10,
+    OMNI_MODEL: OMNI_DEFAULT_DURATION_SECONDS,
 }
 TTS_MODEL = "gemini-3.8-flash-tts"
 TTS_MODELS = {
@@ -307,6 +338,32 @@ class TTSRequest(BaseModel):
 def get_genai_client() -> genai.Client:
     """GEMINI_API_KEY로 GenAI 클라이언트를 생성한다."""
     return genai.Client(api_key=gemini_api_key)
+
+
+def is_openai_image_model(model: Optional[str]) -> bool:
+    """OpenAI GPT Image 2.6 모델 여부 확인."""
+    return model in OPENAI_IMAGE_MODELS
+
+
+def get_openai_client() -> OpenAI:
+    """OPENAI_API_KEY로 OpenAI 클라이언트를 생성한다."""
+    if not openai_api_key:
+        raise HTTPException(
+            status_code=400,
+            detail=tr(
+                "OPENAI_API_KEY가 설정되지 않았습니다. .env 파일에 OPENAI_API_KEY를 추가하세요.",
+                "OPENAI_API_KEY is not configured. Add OPENAI_API_KEY to the .env file.",
+            ),
+        )
+    return OpenAI(api_key=openai_api_key, timeout=OPENAI_REQUEST_TIMEOUT_SECONDS)
+
+
+def get_openai_error_detail(exc: Exception) -> tuple[int, str]:
+    """OpenAI SDK 예외를 HTTP 상태와 메시지로 변환한다."""
+    if isinstance(exc, APIStatusError):
+        status_code = exc.status_code if 400 <= exc.status_code < 600 else 500
+        return status_code, str(exc)
+    return 500, str(exc)
 
 
 def get_genai_error_detail(exc: Exception) -> tuple[int, str]:
@@ -418,15 +475,19 @@ async def download_video_with_retry(client, video_file, max_attempts: int = 5) -
     raise RuntimeError(tr("비디오 다운로드 재시도 횟수를 초과했습니다.", "Video download exceeded the maximum number of retries."))
 
 
-def validate_veo_options(model: str, resolution: str) -> None:
-    """Veo 모델과 해상도 조합이 공식 지원 범위인지 검증한다.
+def validate_veo_options(model: str, resolution: str, duration: Optional[int] = None) -> int:
+    """비디오 모델, 해상도, 길이 조합이 공식 지원 범위인지 검증한다.
 
     Args:
-        model: Gemini API에 전달할 Veo 모델 코드.
+        model: Gemini API에 전달할 비디오 모델 코드.
         resolution: 요청한 출력 해상도.
+        duration: 요청한 출력 길이(초). None이면 모델 기본 길이를 사용한다.
+
+    Returns:
+        검증된 출력 길이(초).
 
     Raises:
-        HTTPException: 알 수 없는 모델이거나 해당 모델이 지원하지 않는 해상도인 경우.
+        HTTPException: 알 수 없는 모델이거나 지원하지 않는 해상도/길이인 경우.
     """
     if model not in VEO_MODELS:
         raise HTTPException(status_code=400, detail=tr("지원하지 않는 Veo 모델입니다.", "Unsupported Veo model."))
@@ -437,6 +498,16 @@ def validate_veo_options(model: str, resolution: str) -> None:
             status_code=400,
             detail=tr(f"{model_alias}은(는) {resolution} 해상도를 지원하지 않습니다. 지원 해상도: {supported}", f"{model_alias} does not support {resolution} resolution. Supported resolutions: {supported}"),
         )
+    effective_duration = VIDEO_DURATIONS_SECONDS[model] if duration is None else duration
+    if model == OMNI_MODEL and not (OMNI_MIN_DURATION_SECONDS <= effective_duration <= OMNI_MAX_DURATION_SECONDS):
+        raise HTTPException(
+            status_code=400,
+            detail=tr(
+                f"{VEO_MODELS[model]}의 비디오 길이는 {OMNI_MIN_DURATION_SECONDS}초에서 {OMNI_MAX_DURATION_SECONDS}초 사이여야 합니다.",
+                f"{VEO_MODELS[model]} video duration must be between {OMNI_MIN_DURATION_SECONDS} and {OMNI_MAX_DURATION_SECONDS} seconds.",
+            ),
+        )
+    return effective_duration
 
 # 비디오 객체 저장소 (메모리)
 # UUID -> {"video": generated_video 객체, "model": Veo 모델 코드} 매핑
@@ -664,6 +735,7 @@ def _generate_omni_video_sync(
     aspect_ratio: str,
     input_images: Optional[list[tuple[bytes, str]]] = None,
     previous_interaction_id: Optional[str] = None,
+    duration_seconds: int = OMNI_DEFAULT_DURATION_SECONDS,
 ) -> tuple[str, bytes]:
     """Interactions API로 Gemini Omni 동영상을 생성하고 MP4 바이트를 반환한다.
 
@@ -672,9 +744,11 @@ def _generate_omni_video_sync(
         resolution: 출력 해상도. 360p, 720p, 1080p 또는 4k.
         aspect_ratio: 출력 화면비. 16:9 또는 9:16.
         input_images: 이미지-동영상 생성에 사용할 이미지 바이트와 MIME 타입 목록.
+        previous_interaction_id: 장면 연장 시 이어갈 이전 interaction ID.
+        duration_seconds: 생성할 동영상 길이(초). 신규 생성 3~15초, 연장 3~10초.
 
     Returns:
-        생성된 MP4 파일 바이트.
+        (interaction_id, 생성된 MP4 파일 바이트) 튜플.
 
     Raises:
         RuntimeError: API 응답에 다운로드 가능한 동영상이 없는 경우.
@@ -700,7 +774,7 @@ def _generate_omni_video_sync(
         "delivery": "uri" if resolution in {"1080p", "4k"} else "inline",
         "aspect_ratio": aspect_ratio,
         "resolution": resolution,
-        "duration": f"{VIDEO_DURATIONS_SECONDS[OMNI_MODEL]}s",
+        "duration": f"{duration_seconds}s",
     }
     create_kwargs = {
         "model": OMNI_MODEL,
@@ -764,6 +838,7 @@ async def generate_omni_video(
     resolution: str,
     aspect_ratio: str,
     input_images: Optional[list[tuple[bytes, str]]] = None,
+    duration_seconds: int = OMNI_DEFAULT_DURATION_SECONDS,
 ) -> JSONResponse:
     """Omni 동영상 생성을 작업 스레드에서 실행하고 기존 API 형식으로 반환한다."""
     interaction_id, video_bytes = await asyncio.to_thread(
@@ -772,15 +847,19 @@ async def generate_omni_video(
         resolution,
         aspect_ratio,
         input_images,
+        None,
+        duration_seconds,
     )
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     output_filename = f"output_{timestamp}.mp4"
     (OUTPUTS_DIR / output_filename).write_bytes(video_bytes)
     video_uuid = str(uuid.uuid4())
+    can_extend = duration_seconds <= OMNI_MAX_EXTENDABLE_INPUT_SECONDS
     video_objects_cache[video_uuid] = {
         "interaction_id": interaction_id,
         "model": OMNI_MODEL,
         "edit_count": 0,
+        "cumulative_duration_seconds": duration_seconds,
     }
     logger.info("Gemini Omni video saved", extra={"output_filename": output_filename})
     return JSONResponse({
@@ -789,9 +868,10 @@ async def generate_omni_video(
         "output_file": f"/outputs/{output_filename}",
         "video_uuid": video_uuid,
         "model": OMNI_MODEL,
+        "duration_seconds": duration_seconds,
         "extension_count": 0,
-        "can_extend": True,
-        "cumulative_duration_seconds": VIDEO_DURATIONS_SECONDS[OMNI_MODEL],
+        "can_extend": can_extend,
+        "cumulative_duration_seconds": duration_seconds,
     })
 
 def generate_image_via_interaction(
@@ -926,6 +1006,219 @@ def generate_image_via_interaction(
         mime_type = out_img.mime_type or "image/jpeg"
 
     return interaction.id, image_bytes, mime_type, text
+
+
+# OpenAI GPT Image 2.6 해상도/비율 매핑 테이블 (가로/세로 16의 배수, 1:3~3:1, 최대 3840x2160)
+OPENAI_IMAGE_SIZE_MAP: dict[str, dict[str, str]] = {
+    "1K": {
+        "1:1": "1024x1024",
+        "3:2": "1536x1024",
+        "2:3": "1024x1536",
+        "4:3": "1152x864",
+        "3:4": "864x1152",
+        "5:4": "1120x896",
+        "4:5": "896x1120",
+        "16:9": "1536x864",
+        "9:16": "864x1536",
+        "21:9": "1680x720",
+        "9:21": "720x1680",
+    },
+    "2K": {
+        "1:1": "2048x2048",
+        "3:2": "2304x1536",
+        "2:3": "1536x2304",
+        "4:3": "2048x1536",
+        "3:4": "1536x2048",
+        "5:4": "2080x1664",
+        "4:5": "1664x2080",
+        "16:9": "2560x1440",
+        "9:16": "1440x2560",
+        "21:9": "2688x1152",
+        "9:21": "1152x2688",
+    },
+    "4K": {
+        "1:1": "2880x2880",
+        "3:2": "3456x2304",
+        "2:3": "2304x3456",
+        "4:3": "3264x2448",
+        "3:4": "2448x3264",
+        "5:4": "3200x2560",
+        "4:5": "2560x3200",
+        "16:9": "3840x2160",
+        "9:16": "2160x3840",
+        "21:9": "3584x1536",
+        "9:21": "1536x3584",
+    },
+}
+OPENAI_IMAGE_MIN_PIXELS = 655_360
+OPENAI_IMAGE_MAX_PIXELS = 8_294_400
+OPENAI_IMAGE_MAX_EDGE = 3840
+OPENAI_IMAGE_SUPPORTED_INPUT_MIMES = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+}
+
+
+def _compute_openai_size_from_ratio(resolution: str, ratio: float) -> str:
+    """가로/세로 비율과 해상도 등급으로부터 OpenAI 규격의 WIDTHxHEIGHT 문자열 계산."""
+    if ratio < (1 / 3) or ratio > 3.0:
+        return "auto"
+    target_configs = {
+        "1K": (1_048_576, 1680),
+        "2K": (3_686_400, 2688),
+        "4K": (OPENAI_IMAGE_MAX_PIXELS, OPENAI_IMAGE_MAX_EDGE),
+    }
+    target_pixels, max_edge = target_configs.get(resolution, (1_048_576, 1680))
+    raw_width = (target_pixels * ratio) ** 0.5
+    raw_height = raw_width / ratio
+    longest = max(raw_width, raw_height)
+    if longest > max_edge:
+        scale = max_edge / longest
+        raw_width *= scale
+        raw_height *= scale
+
+    width = max(16, int(raw_width // 16) * 16)
+    height = max(16, int(raw_height // 16) * 16)
+    while width * height > OPENAI_IMAGE_MAX_PIXELS and width > 16 and height > 16:
+        if width >= height:
+            width -= 16
+        else:
+            height -= 16
+    if (
+        width > OPENAI_IMAGE_MAX_EDGE
+        or height > OPENAI_IMAGE_MAX_EDGE
+        or width * height < OPENAI_IMAGE_MIN_PIXELS
+        or width * height > OPENAI_IMAGE_MAX_PIXELS
+    ):
+        return "auto"
+    final_ratio = width / height
+    if final_ratio < (1 / 3) or final_ratio > 3.0:
+        return "auto"
+    return f"{width}x{height}"
+
+
+def resolve_openai_image_size(
+    resolution: Optional[str],
+    aspect_ratio: Optional[str] = None,
+    input_images: Optional[list[tuple[bytes, str]]] = None,
+) -> str:
+    """해상도와 비율 또는 입력 이미지를 바탕으로 OpenAI images API size 파라미터 결정."""
+    if not resolution or resolution.lower() == "auto":
+        return "auto"
+    normalized_res = resolution.upper()
+    if normalized_res not in OPENAI_IMAGE_SIZE_MAP:
+        return "auto"
+
+    if aspect_ratio:
+        mapped = OPENAI_IMAGE_SIZE_MAP[normalized_res].get(aspect_ratio)
+        if mapped:
+            return mapped
+        try:
+            w_str, h_str = aspect_ratio.split(":", 1)
+            ratio = float(w_str) / float(h_str)
+            return _compute_openai_size_from_ratio(normalized_res, ratio)
+        except (ValueError, ZeroDivisionError):
+            return "auto"
+
+    if input_images:
+        try:
+            with Image.open(BytesIO(input_images[0][0])) as img:
+                orig_w, orig_h = img.size
+            if orig_w > 0 and orig_h > 0:
+                return _compute_openai_size_from_ratio(normalized_res, orig_w / orig_h)
+        except (OSError, ValueError):
+            return "auto"
+    return "auto"
+
+
+def prepare_openai_image_files(
+    input_images: list[tuple[bytes, str]],
+) -> list[tuple[str, bytes, str]]:
+    """OpenAI images.edit에 전달할 (filename, bytes, mime_type) 리스트를 생성한다."""
+    prepared: list[tuple[str, bytes, str]] = []
+    for index, (img_bytes, img_mime) in enumerate(input_images[:OPENAI_IMAGE_MAX_FILES]):
+        normalized_mime = (img_mime or "").lower().split(";")[0].strip()
+        if normalized_mime == "image/jpg":
+            normalized_mime = "image/jpeg"
+        ext = OPENAI_IMAGE_SUPPORTED_INPUT_MIMES.get(normalized_mime)
+        if ext:
+            prepared.append((f"image_{index}{ext}", img_bytes, normalized_mime))
+            continue
+        # PNG/JPEG/WEBP 외 포맷은 PNG로 변환하여 API 제약 준수
+        with Image.open(BytesIO(img_bytes)) as img:
+            converted = BytesIO()
+            img.save(converted, format="PNG")
+            prepared.append((f"image_{index}.png", converted.getvalue(), "image/png"))
+    return prepared
+
+
+def generate_image_via_openai(
+    client: OpenAI,
+    model: str,
+    prompt: str,
+    input_images: Optional[list[tuple[bytes, str]]] = None,
+    aspect_ratio: Optional[str] = None,
+    resolution: Optional[str] = None,
+    quality: str = "auto",
+    complexity: str = "high",
+) -> tuple[bytes, str]:
+    """OpenAI Images API(generate/edit)로 이미지를 생성하거나 편집한다."""
+    if quality not in OPENAI_IMAGE_QUALITIES:
+        raise HTTPException(
+            status_code=400,
+            detail=tr(
+                f"지원하지 않는 이미지 품질입니다: {quality}",
+                f"Unsupported image quality: {quality}",
+            ),
+        )
+    if complexity not in OPENAI_IMAGE_COMPLEXITIES:
+        raise HTTPException(
+            status_code=400,
+            detail=tr(
+                f"지원하지 않는 복잡도 설정입니다: {complexity}",
+                f"Unsupported complexity setting: {complexity}",
+            ),
+        )
+
+    size = resolve_openai_image_size(
+        resolution=resolution,
+        aspect_ratio=aspect_ratio,
+        input_images=input_images,
+    )
+    # GPT Image 모델은 항상 b64_json으로 응답하므로 response_format을 전달하지 않음
+    request_kwargs: dict = {
+        "model": model,
+        "prompt": prompt,
+        "output_format": "png",
+        "quality": quality,
+        "complexity": complexity,
+        "size": size,
+    }
+    if input_images:
+        image_files = prepare_openai_image_files(input_images)
+        response = client.images.edit(image=image_files, **request_kwargs)
+    else:
+        response = client.images.generate(**request_kwargs)
+
+    data_items = getattr(response, "data", None) or []
+    if not data_items or not getattr(data_items[0], "b64_json", None):
+        raise RuntimeError(
+            tr(
+                "OpenAI 응답에 이미지 데이터가 없습니다.",
+                "OpenAI response contains no image data.",
+            )
+        )
+    image_bytes = base64.b64decode(data_items[0].b64_json)
+    output_format = (getattr(response, "output_format", None) or "png").lower()
+    mime_map = {
+        "png": "image/png",
+        "jpeg": "image/jpeg",
+        "jpg": "image/jpeg",
+        "webp": "image/webp",
+    }
+    mime_type = mime_map.get(output_format, "image/png")
+    return image_bytes, mime_type
 
 # 썸네일 설정
 THUMBNAIL_SUFFIX = ".thumb"  # 썸네일 파일 접미사 (예: output_xxx.png -> output_xxx.png.thumb)
@@ -1350,17 +1643,37 @@ async def get_config():
         "lite_model_alias": LITE_MODEL_ALIAS,
         "pro_model_alias": PRO_MODEL_ALIAS,
         "advanced_model_alias": ADVANCED_MODEL_ALIAS,
+        "openai_sunburst_model": OPENAI_SUNBURST_MODEL,
+        "openai_sunburst_model_alias": OPENAI_SUNBURST_MODEL_ALIAS,
+        "openai_flare_model": OPENAI_FLARE_MODEL,
+        "openai_flare_model_alias": OPENAI_FLARE_MODEL_ALIAS,
+        "openai_image_models": list(OPENAI_IMAGE_MODELS),
+        "openai_image_qualities": list(OPENAI_IMAGE_QUALITIES),
+        "openai_image_complexities": list(OPENAI_IMAGE_COMPLEXITIES),
         "video_standard_model": VEO_STANDARD_MODEL,
         "video_fast_model": VEO_FAST_MODEL,
         "video_lite_model": VEO_LITE_MODEL,
         "video_omni_model": OMNI_MODEL,
         "video_default_model": VEO_DEFAULT_MODEL,
         "video_model_aliases": VEO_MODELS,
+        "video_omni_duration_range": {
+            "min": OMNI_MIN_DURATION_SECONDS,
+            "max": OMNI_MAX_DURATION_SECONDS,
+            "default": OMNI_DEFAULT_DURATION_SECONDS,
+        },
         "tts_default_model": TTS_MODEL,
         "tts_model_aliases": TTS_MODELS,
         "tts_voices": TTS_VOICES,
         "pricing": {
             "image_output": IMAGE_OUTPUT_PRICES,
+            "openai_image": {
+                "models": list(OPENAI_IMAGE_MODELS),
+                "text_input_per_million_tokens": OPENAI_IMAGE_TEXT_INPUT_PRICE_PER_MILLION_TOKENS,
+                "image_input_per_million_tokens": OPENAI_IMAGE_IMAGE_INPUT_PRICE_PER_MILLION_TOKENS,
+                "image_output_per_million_tokens": OPENAI_IMAGE_OUTPUT_PRICE_PER_MILLION_TOKENS,
+                "updated_at": OPENAI_PRICING_UPDATED_AT,
+                "source_url": OPENAI_PRICING_SOURCE_URL,
+            },
             "video_per_second": VIDEO_PRICES_PER_SECOND,
             "video_durations_seconds": VIDEO_DURATIONS_SECONDS,
             "omni": {
@@ -1517,19 +1830,78 @@ async def text_to_image(
     resolution: str = Form("2K"),
     is_new: bool = Form(True),
     session_id: Optional[str] = Form(None),
+    quality: str = Form("auto"),
+    complexity: str = Form("high"),
 ):
-    """Text to Image 작업 (Interactions API 기반 Multi-turn 지원)."""
+    """Text to Image 작업 (Gemini Interactions API 및 OpenAI Images API 지원)."""
     try:
         if model is None:
             model = IMAGE_DEFAULT_MODEL
         logger.info(f"Text to Image request - prompt length: {len(prompt)}, aspect_ratio: {aspect_ratio}, model: {model}, resolution: {resolution}, is_new: {is_new}, session_id: {session_id}")
         logger.info(f"Text to Image prompt: {prompt}")
 
+        continue_session = not is_new and session_id and session_id in image_chat_sessions
+        if is_openai_image_model(model):
+            openai_client = get_openai_client()
+            edit_images: Optional[list[tuple[bytes, str]]] = None
+            effective_aspect_ratio = aspect_ratio
+            if continue_session:
+                session = image_chat_sessions[session_id]
+                if session.get("provider") != "openai":
+                    raise HTTPException(
+                        status_code=409,
+                        detail=tr(
+                            "이전 세션은 다른 제공자의 모델로 생성되었습니다. 새로 만들기를 선택해 주세요.",
+                            "The previous session was created with a different provider. Please start a new session.",
+                        ),
+                    )
+                last_image = session.get("last_image")
+                if not last_image:
+                    raise HTTPException(status_code=400, detail=tr("편집할 이전 세션 정보가 없습니다.", "No previous session to edit."))
+                edit_images = [last_image]
+                effective_aspect_ratio = session.get("aspect_ratio") or aspect_ratio
+                logger.info(f"Continuing OpenAI image session: {session_id}")
+
+            logger.info("Calling OpenAI Images API...")
+            image_bytes, mime_type = await asyncio.to_thread(
+                generate_image_via_openai,
+                openai_client,
+                model,
+                prompt,
+                input_images=edit_images,
+                aspect_ratio=effective_aspect_ratio,
+                resolution=resolution,
+                quality=quality,
+                complexity=complexity,
+            )
+
+            current_session_id = session_id if continue_session else str(uuid.uuid4())
+            image_chat_sessions[current_session_id] = {
+                "provider": "openai",
+                "model": model,
+                "last_image": (image_bytes, mime_type),
+                "aspect_ratio": effective_aspect_ratio,
+            }
+            output_file = save_output_image(image_bytes, mime_type)
+            return JSONResponse({
+                "status": "success",
+                "message": tr("이미지가 생성되었습니다.", "Image generated."),
+                "output_file": output_file,
+                "session_id": current_session_id,
+            })
+
         # Multi-turn 모드: 이전 interaction ID를 이어받아 서버 사이드 상태로 편집
         previous_interaction_id: Optional[str] = None
-        continue_session = not is_new and session_id and session_id in image_chat_sessions
         if continue_session:
             session = image_chat_sessions[session_id]
+            if session.get("provider") == "openai":
+                raise HTTPException(
+                    status_code=409,
+                    detail=tr(
+                        "이전 세션은 다른 제공자의 모델로 생성되었습니다. 새로 만들기를 선택해 주세요.",
+                        "The previous session was created with a different provider. Please start a new session.",
+                    ),
+                )
             previous_interaction_id = session.get("interaction_id")
             if not previous_interaction_id:
                 raise HTTPException(status_code=400, detail=tr("편집할 이전 세션 정보가 없습니다.", "No previous session to edit."))
@@ -1558,6 +1930,7 @@ async def text_to_image(
 
         # 다음 턴을 위해 최신 interaction ID 저장
         image_chat_sessions[current_session_id] = {
+            "provider": "gemini",
             "interaction_id": interaction_id,
             "client": client,
             "model": model,
@@ -1594,7 +1967,11 @@ async def text_to_image(
     except Exception as e:
         logger.error(f"Text to Image error: {str(e)}")
         logger.error(traceback.format_exc())
-        status_code, detail = get_genai_error_detail(e)
+        status_code, detail = (
+            get_openai_error_detail(e)
+            if is_openai_image_model(model)
+            else get_genai_error_detail(e)
+        )
         raise HTTPException(status_code=status_code, detail=detail)
 
 @app.post("/api/image-to-image")
@@ -1605,21 +1982,85 @@ async def image_to_image(
     resolution: str = Form("2K"),
     is_new: bool = Form(True),
     session_id: Optional[str] = Form(None),
+    quality: str = Form("auto"),
+    complexity: str = Form("high"),
 ):
-    """Image to Image 작업 (Interactions API 기반, 멀티 이미지 및 Multi-turn 지원)."""
+    """Image to Image 작업 (Gemini Interactions API 및 OpenAI Images API 지원)."""
     try:
         if model is None:
             model = IMAGE_DEFAULT_MODEL
         logger.info(f"Image to Image request - model: {model}, resolution: {resolution}, is_new: {is_new}, session_id: {session_id}")
         logger.info(f"Image to Image prompt: {prompt}")
 
+        continue_session = not is_new and session_id and session_id in image_chat_sessions
+        if is_openai_image_model(model):
+            openai_client = get_openai_client()
+            edit_images: list[tuple[bytes, str]] = []
+            if continue_session:
+                session = image_chat_sessions[session_id]
+                if session.get("provider") != "openai":
+                    raise HTTPException(
+                        status_code=409,
+                        detail=tr(
+                            "이전 세션은 다른 제공자의 모델로 생성되었습니다. 새로 만들기를 선택해 주세요.",
+                            "The previous session was created with a different provider. Please start a new session.",
+                        ),
+                    )
+                last_image = session.get("last_image")
+                if not last_image:
+                    raise HTTPException(status_code=400, detail=tr("편집할 이전 세션 정보가 없습니다.", "No previous session to edit."))
+                edit_images.append(last_image)
+                if files:
+                    extra_images = await read_upload_images(files[:OPENAI_IMAGE_MAX_FILES - 1])
+                    edit_images.extend(extra_images)
+                logger.info(f"Continuing OpenAI image-to-image session: {session_id}")
+            else:
+                if not files:
+                    raise HTTPException(status_code=400, detail=tr("새로 만들기 모드에서는 이미지 파일이 필요합니다.", "An image file is required to start a new session."))
+                files_to_process = files[:OPENAI_IMAGE_MAX_FILES]
+                logger.info(f"Processing {len(files_to_process)} images for image-to-image with model {model}")
+                edit_images = await read_upload_images(files_to_process)
+
+            logger.info("Calling OpenAI Images Edit API...")
+            image_bytes, mime_type = await asyncio.to_thread(
+                generate_image_via_openai,
+                openai_client,
+                model,
+                prompt,
+                input_images=edit_images,
+                resolution=resolution,
+                quality=quality,
+                complexity=complexity,
+            )
+
+            current_session_id = session_id if continue_session else str(uuid.uuid4())
+            image_chat_sessions[current_session_id] = {
+                "provider": "openai",
+                "model": model,
+                "last_image": (image_bytes, mime_type),
+            }
+            output_file = save_output_image(image_bytes, mime_type)
+            return JSONResponse({
+                "status": "success",
+                "message": tr("이미지가 생성되었습니다.", "Image generated."),
+                "output_file": output_file,
+                "session_id": current_session_id,
+            })
+
         previous_interaction_id: Optional[str] = None
         input_images: Optional[list[tuple[bytes, str]]] = None
-        continue_session = not is_new and session_id and session_id in image_chat_sessions
 
         if continue_session:
             # Multi-turn 편집: 서버 사이드 상태를 이어받음 (이전 이미지 재전송 불필요)
             session = image_chat_sessions[session_id]
+            if session.get("provider") == "openai":
+                raise HTTPException(
+                    status_code=409,
+                    detail=tr(
+                        "이전 세션은 다른 제공자의 모델로 생성되었습니다. 새로 만들기를 선택해 주세요.",
+                        "The previous session was created with a different provider. Please start a new session.",
+                    ),
+                )
             previous_interaction_id = session.get("interaction_id")
             if not previous_interaction_id:
                 raise HTTPException(status_code=400, detail=tr("편집할 이전 세션 정보가 없습니다.", "No previous session to edit."))
@@ -1634,7 +2075,7 @@ async def image_to_image(
             # 새 세션: 업로드 이미지 + 프롬프트로 생성
             if not files:
                 raise HTTPException(status_code=400, detail=tr("새로 만들기 모드에서는 이미지 파일이 필요합니다.", "An image file is required to start a new session."))
-            # 두 모델 모두 최대 14장 이미지 참조 지원
+            # Gemini 이미지 모델은 최대 14장 이미지 참조 지원
             files_to_process = files[:14]
             logger.info(f"Processing {len(files_to_process)} images for image-to-image with model {model}")
             input_images = await read_upload_images(files_to_process)
@@ -1657,6 +2098,7 @@ async def image_to_image(
 
         # 다음 턴을 위해 최신 interaction ID 저장
         image_chat_sessions[current_session_id] = {
+            "provider": "gemini",
             "interaction_id": interaction_id,
             "client": client,
             "model": model,
@@ -1693,7 +2135,11 @@ async def image_to_image(
     except Exception as e:
         logger.error(f"Image to Image error: {str(e)}")
         logger.error(traceback.format_exc())
-        status_code, detail = get_genai_error_detail(e)
+        status_code, detail = (
+            get_openai_error_detail(e)
+            if is_openai_image_model(model)
+            else get_genai_error_detail(e)
+        )
         raise HTTPException(status_code=status_code, detail=detail)
 
 @app.post("/api/text-to-video")
@@ -1701,13 +2147,19 @@ async def text_to_video(
     prompt: str = Form(...),
     model: str = Form(VEO_DEFAULT_MODEL),
     resolution: str = Form("720p"),
-    aspect_ratio: str = Form("9:16")
+    aspect_ratio: str = Form("9:16"),
+    duration: Optional[int] = Form(None),
 ):
     """Text to Video 작업"""
     try:
-        validate_veo_options(model, resolution)
+        effective_duration = validate_veo_options(model, resolution, duration)
         if model == OMNI_MODEL:
-            return await generate_omni_video(prompt, resolution, aspect_ratio)
+            return await generate_omni_video(
+                prompt,
+                resolution,
+                aspect_ratio,
+                duration_seconds=effective_duration,
+            )
 
         client = get_genai_client()
         operation = client.models.generate_videos(
@@ -1782,10 +2234,11 @@ async def start_text_to_video_job(
     model: str = Form(VEO_DEFAULT_MODEL),
     resolution: str = Form("720p"),
     aspect_ratio: str = Form("9:16"),
+    duration: Optional[int] = Form(None),
 ):
     """Text to Video 작업을 백그라운드에서 시작하고 즉시 작업 ID를 반환한다."""
-    validate_veo_options(model, resolution)
-    job_id = start_video_job(text_to_video(prompt, model, resolution, aspect_ratio))
+    effective_duration = validate_veo_options(model, resolution, duration)
+    job_id = start_video_job(text_to_video(prompt, model, resolution, aspect_ratio, effective_duration))
     return JSONResponse({"status": "queued", "job_id": job_id}, status_code=202)
 
 @app.post("/api/image-to-video")
@@ -1794,12 +2247,13 @@ async def image_to_video(
     files: list[UploadFile] = File(...),
     model: str = Form(VEO_DEFAULT_MODEL),
     resolution: str = Form("720p"),
-    aspect_ratio: str = Form("9:16")
+    aspect_ratio: str = Form("9:16"),
+    duration: Optional[int] = Form(None),
 ):
     """Image to Video 작업 (멀티 이미지 지원)"""
     upload_paths = []
     try:
-        validate_veo_options(model, resolution)
+        effective_duration = validate_veo_options(model, resolution, duration)
 
         # Omni는 참조 이미지 6장, Veo는 최대 3장까지 처리한다.
         max_files = 6 if model == OMNI_MODEL else 3
@@ -1816,6 +2270,7 @@ async def image_to_video(
                 resolution,
                 aspect_ratio,
                 input_images,
+                duration_seconds=effective_duration,
             )
         logger.info(f"Processing {len(files_to_process)} images for image-to-video")
         
@@ -1995,10 +2450,20 @@ async def extend_video(
             if not previous_interaction_id:
                 raise HTTPException(status_code=400, detail=tr("Gemini Omni 편집 세션을 찾을 수 없습니다.", "Gemini Omni editing session not found."))
             extension_count = cached_video.get("edit_count", 0)
-            if extension_count >= OMNI_MAX_VIDEO_EXTENSIONS:
+            cumulative_duration = cached_video.get(
+                "cumulative_duration_seconds",
+                (extension_count + 1) * OMNI_DEFAULT_DURATION_SECONDS,
+            )
+            if (
+                extension_count >= OMNI_MAX_VIDEO_EXTENSIONS
+                or cumulative_duration > OMNI_MAX_EXTENDABLE_INPUT_SECONDS
+            ):
                 raise HTTPException(
                     status_code=400,
-                    detail=tr("Gemini Omni 비디오는 최대 누적 40초까지만 연장할 수 있습니다.", "Gemini Omni videos can be extended up to a total of 40 seconds."),
+                    detail=tr(
+                        "Gemini Omni 비디오가 최대 연장 한도(입력 최대 30초, 누적 최대 40초)에 도달했습니다.",
+                        "Gemini Omni video has reached the maximum extension limit (up to 30s input / 40s total).",
+                    ),
                 )
 
             interaction_id, video_bytes = await asyncio.to_thread(
@@ -2008,6 +2473,7 @@ async def extend_video(
                 aspect_ratio,
                 None,
                 previous_interaction_id,
+                OMNI_EXTENSION_DURATION_SECONDS,
             )
             timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             output_filename = f"output_{timestamp}.mp4"
@@ -2015,10 +2481,16 @@ async def extend_video(
 
             edited_video_uuid = str(uuid.uuid4())
             extension_count += 1
+            new_cumulative_duration = cumulative_duration + OMNI_EXTENSION_DURATION_SECONDS
+            can_extend = (
+                extension_count < OMNI_MAX_VIDEO_EXTENSIONS
+                and new_cumulative_duration <= OMNI_MAX_EXTENDABLE_INPUT_SECONDS
+            )
             video_objects_cache[edited_video_uuid] = {
                 "interaction_id": interaction_id,
                 "model": OMNI_MODEL,
                 "edit_count": extension_count,
+                "cumulative_duration_seconds": new_cumulative_duration,
             }
             del video_objects_cache[video_uuid]
             return JSONResponse({
@@ -2028,10 +2500,8 @@ async def extend_video(
                 "video_uuid": edited_video_uuid,
                 "model": OMNI_MODEL,
                 "extension_count": extension_count,
-                "can_extend": extension_count < OMNI_MAX_VIDEO_EXTENSIONS,
-                "cumulative_duration_seconds": (
-                    extension_count + 1
-                ) * VIDEO_DURATIONS_SECONDS[OMNI_MODEL],
+                "can_extend": can_extend,
+                "cumulative_duration_seconds": new_cumulative_duration,
             })
 
         if model == VEO_LITE_MODEL:
@@ -2128,13 +2598,14 @@ async def start_image_to_video_job(
     model: str = Form(VEO_DEFAULT_MODEL),
     resolution: str = Form("720p"),
     aspect_ratio: str = Form("9:16"),
+    duration: Optional[int] = Form(None),
 ):
     """Image to Video 작업을 백그라운드에서 시작하고 즉시 작업 ID를 반환한다.
 
     요청 종료 후 원본 UploadFile이 닫히므로 파일 내용을 독립적인 메모리 스트림으로
     복사한 뒤 백그라운드 작업에 전달한다.
     """
-    validate_veo_options(model, resolution)
+    effective_duration = validate_veo_options(model, resolution, duration)
     copied_files = []
     max_files = 6 if model == OMNI_MODEL else 3
     for file in files[:max_files]:
@@ -2143,7 +2614,7 @@ async def start_image_to_video_job(
         copied_files.append(UploadFile(file=BytesIO(content), filename=file.filename, headers=headers))
 
     job_id = start_video_job(
-        image_to_video(prompt, copied_files, model, resolution, aspect_ratio)
+        image_to_video(prompt, copied_files, model, resolution, aspect_ratio, effective_duration)
     )
     return JSONResponse({"status": "queued", "job_id": job_id}, status_code=202)
 
