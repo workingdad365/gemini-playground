@@ -1,3 +1,13 @@
+# 로컬 숨김 디렉토리 제외 및 CI / 빌드 / 서비스 디렉토리 예외
+.*/
+!.github/
+!.gitlab/
+!.devcontainer/
+!.githooks/
+!.husky/
+!.mvn/
+!.well-known/
+
 # Python
 __pycache__/
 *.py[cod]
