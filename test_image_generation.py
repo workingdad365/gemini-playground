@@ -497,8 +497,8 @@ class OpenAIImageEndpointTests(unittest.IsolatedAsyncioTestCase):
 class OmniVideoModelTests(unittest.TestCase):
     def test_omni_default_model_and_pricing_updated_to_12_flash(self):
         self.assertEqual(app.OMNI_MODEL, "gemini-omni-1.2-flash")
-        self.assertEqual(app.VEO_DEFAULT_MODEL, "gemini-omni-1.2-flash")
-        self.assertEqual(app.VEO_MODELS[app.OMNI_MODEL], "Gemini Omni 1.2 Flash")
+        self.assertEqual(app.VIDEO_DEFAULT_MODEL, "gemini-omni-1.2-flash")
+        self.assertEqual(app.VIDEO_MODELS, {app.OMNI_MODEL: "Gemini Omni 1.2 Flash"})
         self.assertEqual(app.OMNI_VIDEO_OUTPUT_PRICE_PER_MILLION_TOKENS, 12.00)
         self.assertEqual(app.VIDEO_PRICES_PER_SECOND[app.OMNI_MODEL]["720p"], 0.07)
 
@@ -535,16 +535,42 @@ class OmniVideoModelTests(unittest.TestCase):
         })
 
     def test_omni_duration_validation_accepts_3_to_15_and_rejects_out_of_range(self):
-        self.assertEqual(app.validate_veo_options(app.OMNI_MODEL, "720p", 3), 3)
-        self.assertEqual(app.validate_veo_options(app.OMNI_MODEL, "720p", 15), 15)
-        self.assertEqual(app.validate_veo_options(app.OMNI_MODEL, "720p", None), 10)
+        self.assertEqual(app.validate_video_options(app.OMNI_MODEL, "720p", 3), 3)
+        self.assertEqual(app.validate_video_options(app.OMNI_MODEL, "720p", 15), 15)
+        self.assertEqual(app.validate_video_options(app.OMNI_MODEL, "720p", None), 10)
         for invalid in (2, 16, 0, -1):
             with self.subTest(duration=invalid), self.assertRaises(HTTPException) as ctx:
-                app.validate_veo_options(app.OMNI_MODEL, "720p", invalid)
+                app.validate_video_options(app.OMNI_MODEL, "720p", invalid)
             self.assertEqual(ctx.exception.status_code, 400)
 
 
 class OmniVideoEndpointTests(unittest.IsolatedAsyncioTestCase):
+    async def test_config_exposes_only_omni_and_rejects_retired_models(self):
+        with patch.object(app, "_generate_omni_video_sync") as generate:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app.app), base_url="http://test",
+            ) as client:
+                config = (await client.get("/api/config")).json()
+                self.assertEqual(config["video_model_aliases"], {app.OMNI_MODEL: "Gemini Omni 1.2 Flash"})
+                self.assertNotIn("video_standard_model", config)
+                self.assertNotIn("video_fast_model", config)
+                self.assertNotIn("video_lite_model", config)
+                self.assertEqual(set(config["pricing"]["video_per_second"]), {app.OMNI_MODEL})
+                for model in (
+                    "veo-3.1-generate-preview",
+                    "veo-3.1-fast-generate-preview",
+                    "veo-3.1-lite-generate-preview",
+                ):
+                    for endpoint in (
+                        "/api/text-to-video", "/api/image-to-video",
+                        "/api/video-jobs/text-to-video", "/api/video-jobs/image-to-video",
+                    ):
+                        with self.subTest(model=model, endpoint=endpoint):
+                            files = {"files": ("test.png", b"input", "image/png")} if "image-to-video" in endpoint else None
+                            response = await client.post(endpoint, data={"prompt": "test", "model": model}, files=files)
+                            self.assertEqual(response.status_code, 400, response.text)
+            generate.assert_not_called()
+
     async def test_omni_custom_duration_and_extension_limit(self):
         captured_durations: list[int] = []
 

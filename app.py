@@ -199,22 +199,13 @@ OPENAI_IMAGE_MAX_FILES = 16
 OPENAI_REQUEST_TIMEOUT_SECONDS = 15 * 60
 logger.info(f"Model config - STANDARD: {STANDARD_MODEL} ({STANDARD_MODEL_ALIAS}), LITE: {LITE_MODEL} ({LITE_MODEL_ALIAS}), ADVANCED: {ADVANCED_MODEL} ({ADVANCED_MODEL_ALIAS})")
 
-# Veo 3.1 및 Gemini Omni 모델 설정
-VEO_STANDARD_MODEL = "veo-3.1-generate-preview"
-VEO_FAST_MODEL = "veo-3.1-fast-generate-preview"
-VEO_LITE_MODEL = "veo-3.1-lite-generate-preview"
+# Gemini Omni 모델 설정
 OMNI_MODEL = "gemini-omni-1.2-flash"
-VEO_MODELS = {
-    VEO_STANDARD_MODEL: "Veo 3.1 Standard Preview",
-    VEO_FAST_MODEL: "Veo 3.1 Fast Preview",
-    VEO_LITE_MODEL: "Veo 3.1 Lite Preview",
+VIDEO_MODELS = {
     OMNI_MODEL: "Gemini Omni 1.2 Flash",
 }
-VEO_DEFAULT_MODEL = OMNI_MODEL
-VEO_RESOLUTIONS = {
-    VEO_STANDARD_MODEL: {"720p", "1080p", "4k"},
-    VEO_FAST_MODEL: {"720p", "1080p", "4k"},
-    VEO_LITE_MODEL: {"720p", "1080p"},
+VIDEO_DEFAULT_MODEL = OMNI_MODEL
+VIDEO_RESOLUTIONS = {
     OMNI_MODEL: {"360p", "720p", "1080p", "4k"},
 }
 
@@ -232,9 +223,6 @@ OPENAI_IMAGE_OUTPUT_PRICE_PER_MILLION_TOKENS = 30.00
 OPENAI_PRICING_UPDATED_AT = "2026-11-22"
 OPENAI_PRICING_SOURCE_URL = "https://developers.openai.com/api/docs/pricing"
 VIDEO_PRICES_PER_SECOND = {
-    VEO_STANDARD_MODEL: {"720p": 0.40, "1080p": 0.40, "4k": 0.60},
-    VEO_FAST_MODEL: {"720p": 0.10, "1080p": 0.12, "4k": 0.30},
-    VEO_LITE_MODEL: {"720p": 0.05, "1080p": 0.08},
     OMNI_MODEL: {"360p": 0.023, "720p": 0.07, "1080p": 0.104, "4k": 0.209},
 }
 OMNI_INPUT_PRICE_PER_MILLION_TOKENS = 1.50
@@ -250,9 +238,6 @@ OMNI_720P_TOKENS_PER_SECOND = 5_792
 # 동영상 파일 다운로드가 길어질 수 있어 SDK 기본 타임아웃보다 길게 잡는다.
 OMNI_REQUEST_TIMEOUT_MS = 15 * 60 * 1000
 VIDEO_DURATIONS_SECONDS = {
-    VEO_STANDARD_MODEL: 8,
-    VEO_FAST_MODEL: 8,
-    VEO_LITE_MODEL: 8,
     OMNI_MODEL: OMNI_DEFAULT_DURATION_SECONDS,
 }
 TTS_MODEL = "gemini-3.8-flash-tts"
@@ -423,59 +408,7 @@ def call_with_transient_retry(label: str, function, max_attempts: int = 5):
     raise RuntimeError(tr(f"{label} 재시도 횟수를 초과했습니다.", f"{label} exceeded the maximum number of retries."))
 
 
-async def wait_for_video_operation(client, operation, poll_interval: float = 10) -> object:
-    """장기 실행 비디오 operation을 일시적인 조회 오류에 복원력 있게 대기한다."""
-    max_attempts = 5
-    operation_name = getattr(operation, "name", "unknown")
-    logger.info("Waiting for video operation: %s", operation_name)
-    while not operation.done:
-        await asyncio.sleep(poll_interval)
-        for attempt in range(max_attempts):
-            try:
-                operation = client.operations.get(operation)
-                break
-            except Exception as exc:
-                if not is_transient_genai_error(exc) or attempt == max_attempts - 1:
-                    raise
-                retry_delay = min(2 ** attempt, 15)
-                logger.warning(
-                    "Transient video operation polling error "
-                    "(attempt %s/%s, retrying in %ss): %s",
-                    attempt + 1,
-                    max_attempts,
-                    retry_delay,
-                    str(exc)[:160],
-                )
-                await asyncio.sleep(retry_delay)
-    logger.info("Video operation completed: %s", operation_name)
-    return operation
-
-
-async def download_video_with_retry(client, video_file, max_attempts: int = 5) -> bytes:
-    """완료된 비디오 파일을 일시적인 전송 오류에 복원력 있게 다운로드한다."""
-    logger.info("Downloading generated video file...")
-    for attempt in range(max_attempts):
-        try:
-            video_bytes = await asyncio.to_thread(client.files.download, file=video_file)
-            logger.info("Generated video download completed: %s bytes", len(video_bytes))
-            return video_bytes
-        except Exception as exc:
-            if not is_transient_genai_error(exc) or attempt == max_attempts - 1:
-                raise
-            retry_delay = min(2 ** attempt, 15)
-            logger.warning(
-                "Transient video download error "
-                "(attempt %s/%s, retrying in %ss): %s",
-                attempt + 1,
-                max_attempts,
-                retry_delay,
-                str(exc)[:160],
-            )
-            await asyncio.sleep(retry_delay)
-    raise RuntimeError(tr("비디오 다운로드 재시도 횟수를 초과했습니다.", "Video download exceeded the maximum number of retries."))
-
-
-def validate_veo_options(model: str, resolution: str, duration: Optional[int] = None) -> int:
+def validate_video_options(model: str, resolution: str, duration: Optional[int] = None) -> int:
     """비디오 모델, 해상도, 길이 조합이 공식 지원 범위인지 검증한다.
 
     Args:
@@ -489,28 +422,28 @@ def validate_veo_options(model: str, resolution: str, duration: Optional[int] = 
     Raises:
         HTTPException: 알 수 없는 모델이거나 지원하지 않는 해상도/길이인 경우.
     """
-    if model not in VEO_MODELS:
-        raise HTTPException(status_code=400, detail=tr("지원하지 않는 Veo 모델입니다.", "Unsupported Veo model."))
-    if resolution not in VEO_RESOLUTIONS[model]:
-        model_alias = VEO_MODELS[model]
-        supported = ", ".join(sorted(VEO_RESOLUTIONS[model]))
+    if model not in VIDEO_MODELS:
+        raise HTTPException(status_code=400, detail=tr("지원하지 않는 동영상 모델입니다.", "Unsupported video model."))
+    if resolution not in VIDEO_RESOLUTIONS[model]:
+        model_alias = VIDEO_MODELS[model]
+        supported = ", ".join(sorted(VIDEO_RESOLUTIONS[model]))
         raise HTTPException(
             status_code=400,
             detail=tr(f"{model_alias}은(는) {resolution} 해상도를 지원하지 않습니다. 지원 해상도: {supported}", f"{model_alias} does not support {resolution} resolution. Supported resolutions: {supported}"),
         )
     effective_duration = VIDEO_DURATIONS_SECONDS[model] if duration is None else duration
-    if model == OMNI_MODEL and not (OMNI_MIN_DURATION_SECONDS <= effective_duration <= OMNI_MAX_DURATION_SECONDS):
+    if not (OMNI_MIN_DURATION_SECONDS <= effective_duration <= OMNI_MAX_DURATION_SECONDS):
         raise HTTPException(
             status_code=400,
             detail=tr(
-                f"{VEO_MODELS[model]}의 비디오 길이는 {OMNI_MIN_DURATION_SECONDS}초에서 {OMNI_MAX_DURATION_SECONDS}초 사이여야 합니다.",
-                f"{VEO_MODELS[model]} video duration must be between {OMNI_MIN_DURATION_SECONDS} and {OMNI_MAX_DURATION_SECONDS} seconds.",
+                f"{VIDEO_MODELS[model]}의 비디오 길이는 {OMNI_MIN_DURATION_SECONDS}초에서 {OMNI_MAX_DURATION_SECONDS}초 사이여야 합니다.",
+                f"{VIDEO_MODELS[model]} video duration must be between {OMNI_MIN_DURATION_SECONDS} and {OMNI_MAX_DURATION_SECONDS} seconds.",
             ),
         )
     return effective_duration
 
 # 비디오 객체 저장소 (메모리)
-# UUID -> {"video": generated_video 객체, "model": Veo 모델 코드} 매핑
+# UUID -> {"interaction_id": str, "model": str, "edit_count": int} 매핑
 video_objects_cache = {}
 
 # 장시간 실행되는 비디오 작업 저장소 (메모리)
@@ -648,16 +581,6 @@ class TaskStatus(BaseModel):
     output_file: Optional[str] = None
 
 # 유틸리티 함수
-def pil_to_bytes(pil_image, image_format: str = 'JPEG') -> bytes:
-    """PIL Image 또는 google-genai Image를 bytes로 변환"""
-    # google-genai Image 객체는 image_bytes 속성으로 원본 바이트를 보유
-    image_bytes = getattr(pil_image, "image_bytes", None)
-    if image_bytes is not None:
-        return image_bytes
-    img_byte_arr = BytesIO()
-    pil_image.save(img_byte_arr, format=image_format)
-    return img_byte_arr.getvalue()
-
 def convert_to_wav(audio_data: bytes, mime_type: str) -> bytes:
     """오디오 데이터를 WAV 포맷으로 변환"""
     parameters = parse_audio_mime_type(mime_type)
@@ -1650,12 +1573,9 @@ async def get_config():
         "openai_image_models": list(OPENAI_IMAGE_MODELS),
         "openai_image_qualities": list(OPENAI_IMAGE_QUALITIES),
         "openai_image_complexities": list(OPENAI_IMAGE_COMPLEXITIES),
-        "video_standard_model": VEO_STANDARD_MODEL,
-        "video_fast_model": VEO_FAST_MODEL,
-        "video_lite_model": VEO_LITE_MODEL,
         "video_omni_model": OMNI_MODEL,
-        "video_default_model": VEO_DEFAULT_MODEL,
-        "video_model_aliases": VEO_MODELS,
+        "video_default_model": VIDEO_DEFAULT_MODEL,
+        "video_model_aliases": VIDEO_MODELS,
         "video_omni_duration_range": {
             "min": OMNI_MIN_DURATION_SECONDS,
             "max": OMNI_MAX_DURATION_SECONDS,
@@ -2145,83 +2065,20 @@ async def image_to_image(
 @app.post("/api/text-to-video")
 async def text_to_video(
     prompt: str = Form(...),
-    model: str = Form(VEO_DEFAULT_MODEL),
+    model: str = Form(VIDEO_DEFAULT_MODEL),
     resolution: str = Form("720p"),
     aspect_ratio: str = Form("9:16"),
     duration: Optional[int] = Form(None),
 ):
     """Text to Video 작업"""
     try:
-        effective_duration = validate_veo_options(model, resolution, duration)
-        if model == OMNI_MODEL:
-            return await generate_omni_video(
-                prompt,
-                resolution,
-                aspect_ratio,
-                duration_seconds=effective_duration,
-            )
-
-        client = get_genai_client()
-        operation = client.models.generate_videos(
-            model=model,
-            source=types.GenerateVideosSource(prompt=prompt),
-            config=types.GenerateVideosConfig(
-                resolution=resolution,
-                aspect_ratio=aspect_ratio
-            )
+        effective_duration = validate_video_options(model, resolution, duration)
+        return await generate_omni_video(
+            prompt,
+            resolution,
+            aspect_ratio,
+            duration_seconds=effective_duration,
         )
-        
-        # 작업 완료 대기
-        operation = await wait_for_video_operation(client, operation)
-        
-        # 작업 결과 확인
-        if hasattr(operation, 'error') and operation.error:
-            error_msg = f"Video generation failed: {operation.error}"
-            logger.error(error_msg)
-            raise HTTPException(status_code=500, detail=error_msg)
-        
-        if not operation.response or not operation.response.generated_videos:
-            # RAI 필터링 이유 확인
-            error_detail = tr("비디오 생성 실패", "Video generation failed")
-            if operation.response and hasattr(operation.response, 'rai_media_filtered_reasons'):
-                filtered_reasons = operation.response.rai_media_filtered_reasons
-                if filtered_reasons:
-                    reasons_text = "\n".join(filtered_reasons)
-                    error_detail = tr(f"비디오 생성 실패:\n{reasons_text}", f"Video generation failed:\n{reasons_text}")
-                    logger.error(f"No videos generated. Filtered reasons: {filtered_reasons}")
-                else:
-                    error_detail = tr("비디오 생성 실패: 응답에 비디오가 없습니다.", "Video generation failed: the response contains no video.")
-                    logger.error(f"No videos generated. Operation response: {operation.response}")
-            else:
-                error_detail = tr("비디오 생성 실패: 응답에 비디오가 없습니다.", "Video generation failed: the response contains no video.")
-                logger.error(f"No videos generated. Operation response: {operation.response}")
-            raise HTTPException(status_code=500, detail=error_detail)
-        
-        if len(operation.response.generated_videos) == 0:
-            logger.error("Generated videos list is empty")
-            raise HTTPException(status_code=500, detail=tr("비디오 생성 실패: 생성된 비디오가 없습니다.", "Video generation failed: no video was generated."))
-        
-        # 비디오 다운로드
-        generated_video = operation.response.generated_videos[0]
-        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        output_filename = f"output_{timestamp}.mp4"
-        output_path = OUTPUTS_DIR / output_filename
-        
-        video_bytes = await download_video_with_retry(client, generated_video.video)
-        output_path.write_bytes(video_bytes)
-        
-        # 비디오 객체를 메모리에 저장 (확장 기능용)
-        video_uuid = str(uuid.uuid4())
-        video_objects_cache[video_uuid] = {"video": generated_video, "model": model}
-        logger.info(f"Saved video object with UUID: {video_uuid}, model: {model}")
-        
-        return JSONResponse({
-            "status": "success",
-            "message": tr("비디오가 생성되었습니다.", "Video generated."),
-            "output_file": f"/outputs/{output_filename}",
-            "video_uuid": video_uuid,
-            "model": model,
-        })
     except HTTPException:
         raise
     except Exception as e:
@@ -2231,13 +2088,13 @@ async def text_to_video(
 @app.post("/api/video-jobs/text-to-video", status_code=202)
 async def start_text_to_video_job(
     prompt: str = Form(...),
-    model: str = Form(VEO_DEFAULT_MODEL),
+    model: str = Form(VIDEO_DEFAULT_MODEL),
     resolution: str = Form("720p"),
     aspect_ratio: str = Form("9:16"),
     duration: Optional[int] = Form(None),
 ):
     """Text to Video 작업을 백그라운드에서 시작하고 즉시 작업 ID를 반환한다."""
-    effective_duration = validate_veo_options(model, resolution, duration)
+    effective_duration = validate_video_options(model, resolution, duration)
     job_id = start_video_job(text_to_video(prompt, model, resolution, aspect_ratio, effective_duration))
     return JSONResponse({"status": "queued", "job_id": job_id}, status_code=202)
 
@@ -2245,178 +2102,26 @@ async def start_text_to_video_job(
 async def image_to_video(
     prompt: str = Form(...),
     files: list[UploadFile] = File(...),
-    model: str = Form(VEO_DEFAULT_MODEL),
+    model: str = Form(VIDEO_DEFAULT_MODEL),
     resolution: str = Form("720p"),
     aspect_ratio: str = Form("9:16"),
     duration: Optional[int] = Form(None),
 ):
     """Image to Video 작업 (멀티 이미지 지원)"""
-    upload_paths = []
     try:
-        effective_duration = validate_veo_options(model, resolution, duration)
-
-        # Omni는 참조 이미지 6장, Veo는 최대 3장까지 처리한다.
-        max_files = 6 if model == OMNI_MODEL else 3
-        files_to_process = files[:max_files]
-        if model == VEO_LITE_MODEL and len(files_to_process) > 1:
-            raise HTTPException(
-                status_code=400,
-                detail=tr("Veo 3.1 Lite는 시작 이미지 1장만 지원합니다. 여러 참조 이미지는 Standard 또는 Fast를 선택하세요.", "Veo 3.1 Lite supports only one starting image. Choose Standard or Fast for multiple reference images."),
-            )
-        if model == OMNI_MODEL:
-            input_images = await read_upload_images(files_to_process)
-            return await generate_omni_video(
-                prompt or "Animate this image",
-                resolution,
-                aspect_ratio,
-                input_images,
-                duration_seconds=effective_duration,
-            )
-        logger.info(f"Processing {len(files_to_process)} images for image-to-video")
-        
-        # 파일 저장
-        for file in files_to_process:
-            upload_path = UPLOADS_DIR / file.filename
-            with open(upload_path, "wb") as buffer:
-                buffer.write(await file.read())
-            upload_paths.append(upload_path)
-        
-        client = get_genai_client()
-        
-        # 프롬프트가 없으면 기본 프롬프트 사용
-        if not prompt:
-            prompt = "Animate this image"
-        
-        # 1개 이미지인 경우 기존 방식 사용 (image 파라미터)
-        if len(upload_paths) == 1:
-            pil_image = Image.open(upload_paths[0])
-            
-            # MIME 타입 추론
-            mime_type = mimetypes.guess_type(upload_paths[0])[0]
-            if not mime_type:
-                mime_type = "image/png"
-            
-            # 이미지를 바이트로 변환
-            img_format = mime_type.split('/')[-1].upper()
-            if img_format == 'JPG':
-                img_format = 'JPEG'
-            image_bytes = pil_to_bytes(pil_image, image_format=img_format)
-            
-            # types.Image 객체 생성
-            safe_image = types.Image(
-                image_bytes=image_bytes,
-                mime_type=mime_type
-            )
-            
-            operation = client.models.generate_videos(
-                model=model,
-                source=types.GenerateVideosSource(
-                    prompt=prompt,
-                    image=safe_image,
-                ),
-                config=types.GenerateVideosConfig(
-                    resolution=resolution,
-                    aspect_ratio=aspect_ratio
-                )
-            )
-        else:
-            # 2개 이상 이미지인 경우 reference_images 사용
-            reference_images = []
-            for upload_path in upload_paths:
-                pil_image = Image.open(upload_path)
-                
-                # MIME 타입 추론
-                mime_type = mimetypes.guess_type(upload_path)[0]
-                if not mime_type:
-                    mime_type = "image/jpeg"
-                
-                # 이미지를 바이트로 변환
-                img_format = mime_type.split('/')[-1].upper()
-                if img_format == 'JPG':
-                    img_format = 'JPEG'
-                image_bytes = pil_to_bytes(pil_image, image_format=img_format)
-                
-                # VideoGenerationReferenceImage 생성
-                reference_image = types.VideoGenerationReferenceImage(
-                    image=types.Image(image_bytes=image_bytes, mime_type=mime_type),
-                    reference_type="asset"
-                )
-                reference_images.append(reference_image)
-            
-            operation = client.models.generate_videos(
-                model=model,
-                source=types.GenerateVideosSource(prompt=prompt),
-                config=types.GenerateVideosConfig(
-                    reference_images=reference_images,
-                    resolution=resolution,
-                    aspect_ratio=aspect_ratio
-                )
-            )
-        
-        # 작업 완료 대기
-        operation = await wait_for_video_operation(client, operation)
-        
-        # 작업 결과 확인
-        if hasattr(operation, 'error') and operation.error:
-            error_msg = f"Video generation failed: {operation.error}"
-            logger.error(error_msg)
-            raise HTTPException(status_code=500, detail=error_msg)
-        
-        if not operation.response or not operation.response.generated_videos:
-            # RAI 필터링 이유 확인
-            error_detail = tr("비디오 생성 실패", "Video generation failed")
-            if operation.response and hasattr(operation.response, 'rai_media_filtered_reasons'):
-                filtered_reasons = operation.response.rai_media_filtered_reasons
-                if filtered_reasons:
-                    reasons_text = "\n".join(filtered_reasons)
-                    error_detail = tr(f"비디오 생성 실패:\n{reasons_text}", f"Video generation failed:\n{reasons_text}")
-                    logger.error(f"No videos generated. Filtered reasons: {filtered_reasons}")
-                else:
-                    error_detail = tr("비디오 생성 실패: 응답에 비디오가 없습니다.", "Video generation failed: the response contains no video.")
-                    logger.error(f"No videos generated. Operation response: {operation.response}")
-            else:
-                error_detail = tr("비디오 생성 실패: 응답에 비디오가 없습니다.", "Video generation failed: the response contains no video.")
-                logger.error(f"No videos generated. Operation response: {operation.response}")
-            raise HTTPException(status_code=500, detail=error_detail)
-        
-        if len(operation.response.generated_videos) == 0:
-            logger.error("Generated videos list is empty")
-            raise HTTPException(status_code=500, detail=tr("비디오 생성 실패: 생성된 비디오가 없습니다.", "Video generation failed: no video was generated."))
-        
-        # 비디오 다운로드
-        video = operation.response.generated_videos[0]
-        video_bytes = await download_video_with_retry(client, video.video)
-        
-        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        output_filename = f"output_{timestamp}.mp4"
-        output_path = OUTPUTS_DIR / output_filename
-        
-        output_path.write_bytes(video_bytes)
-        
-        # 비디오 객체를 메모리에 저장 (확장 기능용)
-        video_uuid = str(uuid.uuid4())
-        video_objects_cache[video_uuid] = {"video": video, "model": model}
-        logger.info(f"Saved video object with UUID: {video_uuid}, model: {model}")
-        
-        # 업로드된 파일 삭제
-        for upload_path in upload_paths:
-            if upload_path.exists():
-                upload_path.unlink()
-        
-        return JSONResponse({
-            "status": "success",
-            "message": tr("비디오가 생성되었습니다.", "Video generated."),
-            "output_file": f"/outputs/{output_filename}",
-            "video_uuid": video_uuid,
-            "model": model,
-        })
+        effective_duration = validate_video_options(model, resolution, duration)
+        input_images = await read_upload_images(files[:6])
+        return await generate_omni_video(
+            prompt or "Animate this image",
+            resolution,
+            aspect_ratio,
+            input_images,
+            duration_seconds=effective_duration,
+        )
     except HTTPException:
         raise
     except Exception as e:
         logger.exception("Image to Video error: %s", e)
-        for upload_path in upload_paths:
-            if upload_path.exists():
-                upload_path.unlink()
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/extend-video")
@@ -2436,153 +2141,65 @@ async def extend_video(
             raise HTTPException(status_code=400, detail=tr(f"비디오를 찾을 수 없습니다. UUID: {video_uuid}", f"Video not found. UUID: {video_uuid}"))
         
         cached_video = video_objects_cache[video_uuid]
-        if isinstance(cached_video, dict):
-            model = cached_video["model"]
-            previous_video = cached_video.get("video")
-        else:
-            # 서버 재시작 전 형식과의 호환성 유지
-            previous_video = cached_video
-            model = VEO_STANDARD_MODEL
+        validate_video_options(cached_video["model"], resolution, OMNI_EXTENSION_DURATION_SECONDS)
         logger.info(f"Retrieved video object from cache: {video_uuid}")
 
-        if model == OMNI_MODEL:
-            previous_interaction_id = cached_video.get("interaction_id")
-            if not previous_interaction_id:
-                raise HTTPException(status_code=400, detail=tr("Gemini Omni 편집 세션을 찾을 수 없습니다.", "Gemini Omni editing session not found."))
-            extension_count = cached_video.get("edit_count", 0)
-            cumulative_duration = cached_video.get(
-                "cumulative_duration_seconds",
-                (extension_count + 1) * OMNI_DEFAULT_DURATION_SECONDS,
-            )
-            if (
-                extension_count >= OMNI_MAX_VIDEO_EXTENSIONS
-                or cumulative_duration > OMNI_MAX_EXTENDABLE_INPUT_SECONDS
-            ):
-                raise HTTPException(
-                    status_code=400,
-                    detail=tr(
-                        "Gemini Omni 비디오가 최대 연장 한도(입력 최대 30초, 누적 최대 40초)에 도달했습니다.",
-                        "Gemini Omni video has reached the maximum extension limit (up to 30s input / 40s total).",
-                    ),
-                )
-
-            interaction_id, video_bytes = await asyncio.to_thread(
-                _generate_omni_video_sync,
-                prompt,
-                resolution,
-                aspect_ratio,
-                None,
-                previous_interaction_id,
-                OMNI_EXTENSION_DURATION_SECONDS,
-            )
-            timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            output_filename = f"output_{timestamp}.mp4"
-            (OUTPUTS_DIR / output_filename).write_bytes(video_bytes)
-
-            edited_video_uuid = str(uuid.uuid4())
-            extension_count += 1
-            new_cumulative_duration = cumulative_duration + OMNI_EXTENSION_DURATION_SECONDS
-            can_extend = (
-                extension_count < OMNI_MAX_VIDEO_EXTENSIONS
-                and new_cumulative_duration <= OMNI_MAX_EXTENDABLE_INPUT_SECONDS
-            )
-            video_objects_cache[edited_video_uuid] = {
-                "interaction_id": interaction_id,
-                "model": OMNI_MODEL,
-                "edit_count": extension_count,
-                "cumulative_duration_seconds": new_cumulative_duration,
-            }
-            del video_objects_cache[video_uuid]
-            return JSONResponse({
-                "status": "success",
-                "message": tr("Gemini Omni 비디오가 10초 연장되었습니다.", "Gemini Omni video extended by 10 seconds."),
-                "output_file": f"/outputs/{output_filename}",
-                "video_uuid": edited_video_uuid,
-                "model": OMNI_MODEL,
-                "extension_count": extension_count,
-                "can_extend": can_extend,
-                "cumulative_duration_seconds": new_cumulative_duration,
-            })
-
-        if model == VEO_LITE_MODEL:
-            raise HTTPException(status_code=400, detail=tr("Veo 3.1 Lite로 생성한 비디오는 확장할 수 없습니다.", "Videos generated with Veo 3.1 Lite cannot be extended."))
-        if resolution != "720p":
-            raise HTTPException(status_code=400, detail=tr("비디오 확장은 720p 해상도만 지원합니다.", "Video extension supports 720p resolution only."))
-
-        client = get_genai_client()
-        
-        # 비디오 확장 작업 시작 (previous_video.video 전달)
-        operation = client.models.generate_videos(
-            model=model,
-            source=types.GenerateVideosSource(
-                prompt=prompt,
-                video=previous_video.video,
-            ),
-            config=types.GenerateVideosConfig(
-                number_of_videos=1,
-                resolution=resolution,
-                aspect_ratio=aspect_ratio
-            )
+        previous_interaction_id = cached_video.get("interaction_id")
+        if not previous_interaction_id:
+            raise HTTPException(status_code=400, detail=tr("Gemini Omni 편집 세션을 찾을 수 없습니다.", "Gemini Omni editing session not found."))
+        extension_count = cached_video.get("edit_count", 0)
+        cumulative_duration = cached_video.get(
+            "cumulative_duration_seconds",
+            (extension_count + 1) * OMNI_DEFAULT_DURATION_SECONDS,
         )
-        
-        logger.info("Video extension operation started")
-        
-        # 작업 완료 대기
-        operation = await wait_for_video_operation(client, operation)
-        
-        # 작업 결과 확인
-        if hasattr(operation, 'error') and operation.error:
-            error_msg = f"Video extension failed: {operation.error}"
-            logger.error(error_msg)
-            raise HTTPException(status_code=500, detail=error_msg)
-        
-        if not operation.response or not operation.response.generated_videos:
-            # RAI 필터링 이유 확인
-            error_detail = tr("비디오 확장 실패", "Video extension failed")
-            if operation.response and hasattr(operation.response, 'rai_media_filtered_reasons'):
-                filtered_reasons = operation.response.rai_media_filtered_reasons
-                if filtered_reasons:
-                    reasons_text = "\n".join(filtered_reasons)
-                    error_detail = tr(f"비디오 확장 실패:\n{reasons_text}", f"Video extension failed:\n{reasons_text}")
-                    logger.error(f"No videos generated. Filtered reasons: {filtered_reasons}")
-                else:
-                    error_detail = tr("비디오 확장 실패: 응답에 비디오가 없습니다.", "Video extension failed: the response contains no video.")
-                    logger.error(f"No videos generated. Operation response: {operation.response}")
-            else:
-                error_detail = tr("비디오 확장 실패: 응답에 비디오가 없습니다.", "Video extension failed: the response contains no video.")
-                logger.error(f"No videos generated. Operation response: {operation.response}")
-            raise HTTPException(status_code=500, detail=error_detail)
-        
-        if len(operation.response.generated_videos) == 0:
-            logger.error("Generated videos list is empty")
-            raise HTTPException(status_code=500, detail=tr("비디오 확장 실패: 생성된 비디오가 없습니다.", "Video extension failed: no video was generated."))
-        
-        # 비디오 다운로드
-        generated_video = operation.response.generated_videos[0]
+        if (
+            extension_count >= OMNI_MAX_VIDEO_EXTENSIONS
+            or cumulative_duration > OMNI_MAX_EXTENDABLE_INPUT_SECONDS
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=tr(
+                    "Gemini Omni 비디오가 최대 연장 한도(입력 최대 30초, 누적 최대 40초)에 도달했습니다.",
+                    "Gemini Omni video has reached the maximum extension limit (up to 30s input / 40s total).",
+                ),
+            )
+
+        interaction_id, video_bytes = await asyncio.to_thread(
+            _generate_omni_video_sync,
+            prompt,
+            resolution,
+            aspect_ratio,
+            None,
+            previous_interaction_id,
+            OMNI_EXTENSION_DURATION_SECONDS,
+        )
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         output_filename = f"output_{timestamp}.mp4"
-        output_path = OUTPUTS_DIR / output_filename
-        
-        video_bytes = await download_video_with_retry(client, generated_video.video)
-        output_path.write_bytes(video_bytes)
-        
-        # 확장된 비디오 객체를 메모리에 저장 (반복 확장 가능)
-        extended_video_uuid = str(uuid.uuid4())
-        video_objects_cache[extended_video_uuid] = {"video": generated_video, "model": model}
-        logger.info(f"Saved extended video object with UUID: {extended_video_uuid}, model: {model}")
-        logger.info(f"Video extension completed: {output_filename}")
-        
-        # 이전 UUID는 캐시에서 제거 (메모리 관리)
-        if video_uuid in video_objects_cache:
-            del video_objects_cache[video_uuid]
-            logger.info(f"Removed previous video object from cache: {video_uuid}")
-        
+        (OUTPUTS_DIR / output_filename).write_bytes(video_bytes)
+
+        edited_video_uuid = str(uuid.uuid4())
+        extension_count += 1
+        new_cumulative_duration = cumulative_duration + OMNI_EXTENSION_DURATION_SECONDS
+        can_extend = (
+            extension_count < OMNI_MAX_VIDEO_EXTENSIONS
+            and new_cumulative_duration <= OMNI_MAX_EXTENDABLE_INPUT_SECONDS
+        )
+        video_objects_cache[edited_video_uuid] = {
+            "interaction_id": interaction_id,
+            "model": OMNI_MODEL,
+            "edit_count": extension_count,
+            "cumulative_duration_seconds": new_cumulative_duration,
+        }
+        del video_objects_cache[video_uuid]
         return JSONResponse({
             "status": "success",
-            "message": tr("비디오가 확장되었습니다.", "Video extended."),
+            "message": tr("Gemini Omni 비디오가 10초 연장되었습니다.", "Gemini Omni video extended by 10 seconds."),
             "output_file": f"/outputs/{output_filename}",
-            "video_uuid": extended_video_uuid,
-            "model": model,
+            "video_uuid": edited_video_uuid,
+            "model": OMNI_MODEL,
+            "extension_count": extension_count,
+            "can_extend": can_extend,
+            "cumulative_duration_seconds": new_cumulative_duration,
         })
     except HTTPException:
         raise
@@ -2595,7 +2212,7 @@ async def extend_video(
 async def start_image_to_video_job(
     prompt: str = Form(...),
     files: list[UploadFile] = File(...),
-    model: str = Form(VEO_DEFAULT_MODEL),
+    model: str = Form(VIDEO_DEFAULT_MODEL),
     resolution: str = Form("720p"),
     aspect_ratio: str = Form("9:16"),
     duration: Optional[int] = Form(None),
@@ -2605,10 +2222,9 @@ async def start_image_to_video_job(
     요청 종료 후 원본 UploadFile이 닫히므로 파일 내용을 독립적인 메모리 스트림으로
     복사한 뒤 백그라운드 작업에 전달한다.
     """
-    effective_duration = validate_veo_options(model, resolution, duration)
+    effective_duration = validate_video_options(model, resolution, duration)
     copied_files = []
-    max_files = 6 if model == OMNI_MODEL else 3
-    for file in files[:max_files]:
+    for file in files[:6]:
         content = await file.read()
         headers = Headers({"content-type": file.content_type or "image/png"})
         copied_files.append(UploadFile(file=BytesIO(content), filename=file.filename, headers=headers))

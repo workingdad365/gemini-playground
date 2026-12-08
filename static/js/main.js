@@ -79,7 +79,7 @@ let currentPromptId = null;
 let MAX_FILES = 3;
 let lastGeneratedVideoUUID = null; // 마지막 생성된 비디오 UUID 저장
 let lastVideoResolution = null; // 마지막 생성된 비디오 해상도 저장
-let lastVideoModel = null; // 마지막 생성에 사용한 Veo 모델 저장
+let lastVideoModel = null; // 마지막 생성에 사용한 동영상 모델 저장
 let lastOmniExtensionCount = 0;
 let lastOmniCanExtend = false;
 let lastOmniCumulativeDuration = 10;
@@ -106,15 +106,9 @@ let modelConfig = {
     openai_flare_model: 'gpt-image-2.6-flare',
     openai_flare_model_alias: 'GPT Image 2.6 Flare',
     openai_image_models: ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare'],
-    video_standard_model: 'veo-3.1-generate-preview',
-    video_fast_model: 'veo-3.1-fast-generate-preview',
-    video_lite_model: 'veo-3.1-lite-generate-preview',
     video_omni_model: 'gemini-omni-1.2-flash',
     video_default_model: 'gemini-omni-1.2-flash',
     video_model_aliases: {
-        'veo-3.1-generate-preview': 'Veo 3.1 Standard Preview',
-        'veo-3.1-fast-generate-preview': 'Veo 3.1 Fast Preview',
-        'veo-3.1-lite-generate-preview': 'Veo 3.1 Lite Preview',
         'gemini-omni-1.2-flash': 'Gemini Omni 1.2 Flash'
     },
     video_omni_duration_range: {
@@ -138,15 +132,9 @@ let modelConfig = {
             source_url: 'https://developers.openai.com/api/docs/pricing'
         },
         video_per_second: {
-            'veo-3.1-generate-preview': {'720p': 0.40, '1080p': 0.40, '4k': 0.60},
-            'veo-3.1-fast-generate-preview': {'720p': 0.10, '1080p': 0.12, '4k': 0.30},
-            'veo-3.1-lite-generate-preview': {'720p': 0.05, '1080p': 0.08},
             'gemini-omni-1.2-flash': {'360p': 0.023, '720p': 0.07, '1080p': 0.104, '4k': 0.209}
         },
         video_durations_seconds: {
-            'veo-3.1-generate-preview': 8,
-            'veo-3.1-fast-generate-preview': 8,
-            'veo-3.1-lite-generate-preview': 8,
             'gemini-omni-1.2-flash': 10
         },
         omni: {
@@ -215,12 +203,7 @@ async function loadModelConfig() {
 
     // 비디오 모델 옵션 업데이트. Omni를 기본값으로 사용한다.
     videoModel.innerHTML = '';
-    [
-        modelConfig.video_omni_model,
-        modelConfig.video_lite_model,
-        modelConfig.video_standard_model,
-        modelConfig.video_fast_model
-    ].forEach(model => {
+    Object.keys(modelConfig.video_model_aliases).forEach(model => {
         const option = document.createElement('option');
         option.value = model;
         option.textContent = modelConfig.video_model_aliases[model] || model;
@@ -279,32 +262,20 @@ function updateEstimatedCost() {
 
     if (operation === 'text-to-video' || operation === 'image-to-video') {
         const perSecond = pricing.video_per_second[videoModel.value]?.[videoResolution.value];
-        const isOmni = videoModel.value === modelConfig.video_omni_model;
-        const durationSeconds = isOmni
-            ? (Number(videoDuration?.value) || pricing.video_durations_seconds[videoModel.value] || 10)
-            : (pricing.video_durations_seconds[videoModel.value] || 8);
-        if (isOmni) {
-            const omni = pricing.omni;
-            pricingValue.textContent = perSecond === undefined
-                ? t('pricing.perMillionOutput', {price: formatUsd(omni.video_output_per_million_tokens)})
-                : t('pricing.approxPerDuration', {price: formatUsd(perSecond * durationSeconds), sec: durationSeconds});
-            pricingDetail.textContent = perSecond === undefined
-                ? t('pricing.omniDetailNoRate', {input: formatUsd(omni.input_per_million_tokens), date: pricing.updated_at})
-                : t('pricing.omniDetail', {
-                    perSec: formatUsd(perSecond),
-                    output: formatUsd(omni.video_output_per_million_tokens),
-                    tps: omni.tokens_per_second_720p.toLocaleString('en-US'),
-                    input: formatUsd(omni.input_per_million_tokens),
-                    date: pricing.updated_at
-                });
-            return;
-        }
+        const durationSeconds = Number(videoDuration?.value) || pricing.video_durations_seconds[videoModel.value] || 10;
+        const omni = pricing.omni;
         pricingValue.textContent = perSecond === undefined
-            ? t('pricing.na')
-            : t('pricing.perDuration', {price: formatUsd(perSecond * durationSeconds), sec: durationSeconds});
+            ? t('pricing.perMillionOutput', {price: formatUsd(omni.video_output_per_million_tokens)})
+            : t('pricing.approxPerDuration', {price: formatUsd(perSecond * durationSeconds), sec: durationSeconds});
         pricingDetail.textContent = perSecond === undefined
-            ? t('pricing.asOf', {date: pricing.updated_at})
-            : t('pricing.videoDetail', {perSec: formatUsd(perSecond), date: pricing.updated_at});
+            ? t('pricing.omniDetailNoRate', {input: formatUsd(omni.input_per_million_tokens), date: pricing.updated_at})
+            : t('pricing.omniDetail', {
+                perSec: formatUsd(perSecond),
+                output: formatUsd(omni.video_output_per_million_tokens),
+                tps: omni.tokens_per_second_720p.toLocaleString('en-US'),
+                input: formatUsd(omni.input_per_million_tokens),
+                date: pricing.updated_at
+            });
         return;
     }
 
@@ -479,11 +450,7 @@ function updateMaxFiles() {
         setI18n(fileInputCardTitle, 'file.title', {n: MAX_FILES});
         log(t('log.maxFilesChanged', {n: MAX_FILES}));
     } else if (operation === 'image-to-video') {
-        MAX_FILES = videoModel.value === modelConfig.video_lite_model
-            ? 1
-            : videoModel.value === modelConfig.video_omni_model
-                ? 6
-                : 3;
+        MAX_FILES = 6;
         setI18n(fileInputCardTitle, 'file.title', {n: MAX_FILES});
     }
 }
@@ -491,13 +458,7 @@ function updateMaxFiles() {
 // 비디오 모델별 지원 해상도와 참조 이미지 개수를 반영한다.
 function updateVideoOptions() {
     const previousResolution = videoResolution.value;
-    const isLite = videoModel.value === modelConfig.video_lite_model;
-    const isOmni = videoModel.value === modelConfig.video_omni_model;
-    const resolutions = isLite
-        ? ['720p', '1080p']
-        : isOmni
-            ? ['360p', '720p', '1080p', '4k']
-            : ['720p', '1080p', '4k'];
+    const resolutions = ['360p', '720p', '1080p', '4k'];
 
     videoResolution.innerHTML = '';
     resolutions.forEach(resolution => {
@@ -511,7 +472,7 @@ function updateVideoOptions() {
     });
 
     if (videoDurationGroup) {
-        videoDurationGroup.style.display = isOmni ? 'block' : 'none';
+        videoDurationGroup.style.display = 'block';
     }
 
     if (operationType.value === 'image-to-video') {
@@ -942,7 +903,7 @@ async function executeTextToVideo(prompt, model, resolution, aspectRatio) {
     formData.append('model', model);
     formData.append('resolution', resolution);
     formData.append('aspect_ratio', aspectRatio);
-    if (model === modelConfig.video_omni_model && videoDuration?.value) {
+    if (videoDuration?.value) {
         formData.append('duration', videoDuration.value);
     }
     
@@ -979,7 +940,7 @@ async function executeImageToVideo(prompt, files, model, resolution, aspectRatio
     
     formData.append('resolution', resolution);
     formData.append('aspect_ratio', aspectRatio);
-    if (model === modelConfig.video_omni_model && videoDuration?.value) {
+    if (videoDuration?.value) {
         formData.append('duration', videoDuration.value);
     }
     
@@ -1174,16 +1135,9 @@ function displayResult(result, operation) {
         
         // 비디오 확장 기능 추가 (Text to Video, Image to Video인 경우)
         if (operation === 'text-to-video' || operation === 'image-to-video') {
-            const isOmni = lastVideoModel === modelConfig.video_omni_model;
-            const canExtendVeo = lastVideoResolution === '720p'
-                && [modelConfig.video_standard_model, modelConfig.video_fast_model]
-                    .includes(lastVideoModel);
-            const canContinue = (isOmni && lastOmniCanExtend) || canExtendVeo;
-            if (canContinue) {
-                const actionTitle = isOmni ? t('result.omniExtendTitle') : t('result.veoExtendTitle');
-                const actionHelp = isOmni
-                    ? t('result.omniExtendHelp', {sec: lastOmniCumulativeDuration})
-                    : t('result.veoExtendHelp');
+            if (lastOmniCanExtend) {
+                const actionTitle = t('result.omniExtendTitle');
+                const actionHelp = t('result.omniExtendHelp', {sec: lastOmniCumulativeDuration});
                 content += `
                     <div class="card mt-3">
                         <div class="card-header bg-info text-white">
@@ -1200,11 +1154,7 @@ function displayResult(result, operation) {
                     </div>
                 `;
             } else {
-                const reason = isOmni
-                    ? t('result.omniMaxReached')
-                    : lastVideoModel === modelConfig.video_lite_model
-                        ? t('result.liteNoExtend')
-                        : t('result.resolutionNoExtend', {res: lastVideoResolution || t('result.currentResolution')});
+                const reason = t('result.omniMaxReached');
                 content += `
                     <div class="card mt-3">
                         <div class="card-header bg-warning text-dark">
@@ -1212,8 +1162,7 @@ function displayResult(result, operation) {
                         </div>
                         <div class="card-body">
                             <p class="text-muted small mb-0">
-                                <i class="bi bi-info-circle"></i> ${reason}<br>
-                                ${t('result.extendSupportNote')}
+                                <i class="bi bi-info-circle"></i> ${reason}
                             </p>
                         </div>
                     </div>
@@ -1239,10 +1188,7 @@ function displayResult(result, operation) {
     // 비디오 확장 버튼 이벤트 리스너 추가
     if (fileType === 'video'
         && (operation === 'text-to-video' || operation === 'image-to-video')
-        && ((lastVideoModel === modelConfig.video_omni_model && lastOmniCanExtend)
-            || (lastVideoResolution === '720p'
-                && [modelConfig.video_standard_model, modelConfig.video_fast_model]
-                    .includes(lastVideoModel)))) {
+        && lastOmniCanExtend) {
         const extendBtn = document.getElementById('extendVideoBtn');
         if (extendBtn) {
             extendBtn.addEventListener('click', handleVideoExtension);

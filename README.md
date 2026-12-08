@@ -13,8 +13,8 @@ FastAPI 기반 웹 애플리케이션으로 Google Gemini API를 활용한 이�
 ### 지원 작업
 - **Text to Image**: 텍스트 프롬프트로 이미지 생성
 - **Image to Image**: 입력 이미지를 기반으로 새로운 이미지 생성
-- **Text to Video**: 텍스트 프롬프트로 비디오 생성
-- **Image to Video**: 입력 이미지를 비디오로 변환
+- **Text to Video**: Gemini Omni 1.2 Flash로 텍스트 프롬프트에서 비디오 생성
+- **Image to Video**: Gemini Omni 1.2 Flash로 입력 이미지를 비디오로 변환
 - **Text to Speech**: Gemini 3.8 Flash / Flash-Lite TTS로 단일 낭독 및 두 화자 대화 생성 (30가지 음성, Interactions API)
 
 ### 웹 UI 기능

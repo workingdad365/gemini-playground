@@ -13,8 +13,8 @@ A FastAPI-based web application for generating images, videos, and speech with t
 ### Supported Tasks
 - **Text to Image**: Generate images from a text prompt
 - **Image to Image**: Generate new images based on input images
-- **Text to Video**: Generate videos from a text prompt
-- **Image to Video**: Turn input images into a video
+- **Text to Video**: Generate videos from a text prompt with Gemini Omni 1.2 Flash
+- **Image to Video**: Turn input images into a video with Gemini Omni 1.2 Flash
 - **Text to Speech**: Single-speaker narration and two-speaker dialogue with Gemini 3.8 Flash / Flash-Lite TTS (30 voices, Interactions API)
 
 ### Web UI
