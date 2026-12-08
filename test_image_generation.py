@@ -8,274 +8,265 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
-import httpx
+import httpx2 as httpx
 from fastapi import HTTPException, UploadFile
 from google import genai
+from google.genai import types
 from PIL import Image
 
 import app
 
 
-def completed_interaction(image_data=b"image", text="done"):
-    return SimpleNamespace(
-        id="test-job",
-        status="completed",
-        output_text=text,
-        output_image=SimpleNamespace(data=image_data, mime_type="image/png"),
-    )
+def completed_content(image_data=b"image", text="done", finish_reason="STOP"):
+    parts = [types.Part(text=text)] if text else []
+    if image_data:
+        parts.append(types.Part(
+            inline_data=types.Blob(data=image_data, mime_type="image/png"),
+            thought_signature=b"image-signature",
+        ))
+    return types.GenerateContentResponse(candidates=[
+        types.Candidate(
+            content=types.Content(role="model", parts=parts),
+            finish_reason=finish_reason,
+        ),
+    ])
 
 
 class ImageGenerationTests(unittest.TestCase):
     def setUp(self):
         self.client = Mock()
-        self.stream = MagicMock()
-        self.stream.__enter__.return_value = iter([
-            SimpleNamespace(event_type="interaction.created", interaction=SimpleNamespace(id="test-job")),
-            SimpleNamespace(event_type="interaction.completed", interaction=SimpleNamespace(id="test-job", status="completed")),
-        ])
-        self.client.interactions.create.return_value = self.stream
-        self.client.interactions.get.return_value = completed_interaction()
-        self.sleep = self.enterContext(patch.object(app.time, "sleep"))
-
-    def set_completion(self, status="completed", interaction_id="test-job"):
-        self.stream.__enter__.return_value = iter([
-            SimpleNamespace(
-                event_type="interaction.completed",
-                interaction=SimpleNamespace(id=interaction_id, status=status),
-            ),
-        ])
+        self.response = completed_content()
+        self.client.models.generate_content.return_value = self.response
 
     def generate(self, **kwargs):
-        return app.generate_image_via_interaction(
+        return app.generate_image_via_content(
             self.client, app.ADVANCED_MODEL, "test prompt", **kwargs
         )
 
-    def test_streaming_4k_request_preserves_input_and_output(self):
-        result = self.generate(
-            input_images=[(b"input", "image/png")], resolution="4K"
-        )
-        self.assertEqual(result, ("test-job", b"image", "image/png", "done"))
-        body = self.client.interactions.create.call_args.kwargs
-        self.assertNotIn("background", body)
-        self.assertTrue(body["stream"])
-        self.assertEqual(body["timeout"], 900)
-        self.assertTrue(body["store"])
-        self.assertEqual(body["generation_config"]["image_config"], {"image_size": "4K"})
-        self.assertEqual(base64.b64decode(body["input"][0]["data"]), b"input")
-        self.client.interactions.get.assert_called_once_with(
-            id="test-job", include_input=False, timeout=900
-        )
-        self.stream.__exit__.assert_called_once()
-
-    def test_nano_banana_21_uses_image_format_for_generation_and_editing(self):
-        for previous_id in (None, "previous-job"):
-            with self.subTest(previous_id=previous_id):
-                self.set_completion()
-                result = app.generate_image_via_interaction(
-                    self.client, app.NANO_BANANA_21_MODEL, "test",
-                    previous_interaction_id=previous_id,
+    def test_all_image_models_disable_storage_and_preserve_inputs(self):
+        for model in (app.NANO_BANANA_21_MODEL, app.STANDARD_MODEL, app.LITE_MODEL, app.ADVANCED_MODEL):
+            with self.subTest(model=model):
+                result = app.generate_image_via_content(
+                    self.client, model, "test",
                     input_images=[(b"input", "image/png")],
-                    aspect_ratio="16:9", resolution="2K",
+                    aspect_ratio="16:9", resolution="1K",
                 )
-                self.assertEqual(result, ("test-job", b"image", "image/png", "done"))
-                body = self.client.interactions.create.call_args.kwargs
-                self.assertEqual(body["model"], "gemini-nano-banana-2.1")
-                self.assertEqual(body["response_format"], [
-                    {"type": "text"},
-                    {"type": "image", "aspect_ratio": "16:9", "image_size": "2K"},
-                ])
-                self.assertNotIn("generation_config", body)
-                self.assertNotIn("response_modalities", body)
-                self.assertEqual(body.get("previous_interaction_id"), previous_id)
-                self.assertEqual(base64.b64decode(body["input"][0]["data"]), b"input")
-
-    def test_disconnected_result_retrieval_retries_without_recreating(self):
-        self.client.interactions.get.side_effect = [
-            ConnectionError("Server disconnected without sending a response."),
-            completed_interaction(),
-        ]
-        self.assertEqual(self.generate()[1], b"image")
-        self.client.interactions.create.assert_called_once()
-        self.assertEqual(self.client.interactions.get.call_count, 2)
-
-    def test_disconnected_create_is_not_retried(self):
-        self.client.interactions.create.side_effect = ConnectionError("server disconnected")
-        with self.assertRaises(ConnectionError):
-            self.generate()
-        self.client.interactions.create.assert_called_once()
+                self.assertEqual(result[1:], (b"image", "image/png", "done"))
+                body = self.client.models.generate_content.call_args.kwargs
+                self.assertEqual(body["model"], model)
+                self.assertIs(body["config"].store, False)
+                self.assertEqual(body["config"].response_modalities, ["TEXT", "IMAGE"])
+                self.assertEqual(body["config"].image_config.image_size, "1K")
+                self.assertEqual(body["config"].image_config.aspect_ratio, "16:9")
+                self.assertEqual(body["config"].http_options.timeout, 900000)
+                self.assertEqual(body["config"].http_options.retry_options.attempts, 1)
+                self.assertEqual(body["contents"][0].parts[0].inline_data.data, b"input")
+                self.assertEqual(body["contents"][0].parts[1].text, "test")
+                self.assertEqual([item.role for item in result[0]], ["user", "model"])
+        self.client.interactions.create.assert_not_called()
         self.client.interactions.get.assert_not_called()
 
-    def test_permanent_result_error_is_not_retried(self):
-        self.client.interactions.get.side_effect = ValueError("API_KEY_INVALID")
-        with self.assertRaisesRegex(ValueError, "API_KEY_INVALID"):
-            self.generate()
-        self.client.interactions.get.assert_called_once()
+    def test_resolution_mapping(self):
+        for resolution, expected in (("0.5K", "512"), ("1K", "1K"), ("2K", "2K"), ("4K", "4K")):
+            with self.subTest(resolution=resolution):
+                self.generate(resolution=resolution)
+                config = self.client.models.generate_content.call_args.kwargs["config"]
+                self.assertEqual(config.image_config.image_size, expected)
 
-    def test_terminal_failure_does_not_return_partial_output(self):
-        for status in ("failed", "cancelled", "requires_action"):
-            with self.subTest(status=status):
-                self.set_completion(status=status)
-                with self.assertRaisesRegex(RuntimeError, status):
+    def test_multiturn_preserves_full_model_content_and_added_references(self):
+        model_content = self.response.candidates[0].content
+        model_content.parts.insert(0, types.Part(text="internal thought", thought=True))
+        model_content.parts.insert(1, types.Part(
+            inline_data=types.Blob(data=b"draft image", mime_type="image/png"), thought=True,
+        ))
+        first_history, image, _, text = self.generate(input_images=[(b"original", "image/png")])
+        self.assertEqual((image, text), (b"image", "done"))
+        self.assertIs(first_history[1], model_content)
+        result = self.generate(history=first_history, input_images=[(b"extra", "image/jpeg")])
+        body = self.client.models.generate_content.call_args.kwargs
+        self.assertEqual(len(first_history), 2)
+        self.assertEqual(len(result[0]), 4)
+        self.assertEqual([item.role for item in body["contents"]], ["user", "model", "user"])
+        self.assertEqual(body["contents"][0].parts[0].inline_data.data, b"original")
+        self.assertIs(body["contents"][1], model_content)
+        self.assertEqual(body["contents"][1].parts[-1].thought_signature, b"image-signature")
+        self.assertEqual(body["contents"][2].parts[0].inline_data.data, b"extra")
+        self.assertIs(body["config"].store, False)
+
+    def test_failed_generation_preserves_history_and_is_not_retried(self):
+        history = self.generate()[0]
+        for error in (ConnectionError("server disconnected"), ValueError("API_KEY_INVALID")):
+            with self.subTest(error=error):
+                self.client.models.generate_content.reset_mock()
+                self.client.models.generate_content.side_effect = error
+                with self.assertRaises(type(error)):
+                    self.generate(history=history)
+                self.assertEqual(len(history), 2)
+                self.client.models.generate_content.assert_called_once()
+
+    def test_incomplete_or_blocked_response_does_not_return_partial_output(self):
+        for reason in ("MAX_TOKENS", "SAFETY", "IMAGE_SAFETY", "OTHER", None):
+            with self.subTest(reason=reason):
+                self.client.models.generate_content.return_value = completed_content(finish_reason=reason)
+                with self.assertRaises(RuntimeError):
                     self.generate()
-        self.client.interactions.get.assert_not_called()
 
-    def test_missing_job_id_fails_before_result_retrieval(self):
-        self.set_completion(interaction_id=None)
-        with self.assertRaises(RuntimeError):
-            self.generate()
-        self.client.interactions.get.assert_not_called()
-
-    def test_incomplete_stream_is_not_successful(self):
-        self.stream.__enter__.return_value = iter([])
-        with self.assertRaises(RuntimeError):
-            self.generate()
-        self.client.interactions.create.assert_called_once()
-        self.client.interactions.get.assert_not_called()
-        self.stream.__exit__.assert_called_once()
-
-    def test_stream_error_is_reported(self):
-        self.stream.__enter__.return_value = iter([
-            SimpleNamespace(event_type="error", error=SimpleNamespace(message="generation failed")),
-        ])
-        with self.assertRaisesRegex(RuntimeError, "generation failed"):
-            self.generate()
-        self.client.interactions.get.assert_not_called()
-        self.stream.__exit__.assert_called_once()
-
-    def test_disconnection_during_stream_is_not_retried(self):
-        def events():
-            yield SimpleNamespace(event_type="interaction.created", interaction=SimpleNamespace(id="test-job"))
-            raise ConnectionError("server disconnected")
-
-        self.stream.__enter__.return_value = events()
-        with self.assertRaises(ConnectionError):
-            self.generate()
-        self.client.interactions.create.assert_called_once()
-        self.client.interactions.get.assert_not_called()
-        self.stream.__exit__.assert_called_once()
-
-    def test_result_decodes_base64(self):
-        self.client.interactions.get.return_value = completed_interaction(
-            base64.b64encode(b"image").decode("ascii")
-        )
-        self.assertEqual(self.generate()[1], b"image")
-
-    def test_continuation_preserves_context_and_existing_retry(self):
-        self.client.interactions.create.side_effect = [
-            RuntimeError("thought_signature"),
-            self.stream,
-        ]
-        self.generate(previous_interaction_id="previous-job", resolution="4K")
-        body = self.client.interactions.create.call_args.kwargs
-        self.assertEqual(body["previous_interaction_id"], "previous-job")
-        self.assertNotIn("generation_config", body)
-        self.assertNotIn("background", body)
-        self.assertTrue(body["stream"])
-        self.assertEqual(self.client.interactions.create.call_count, 2)
+    def test_empty_and_thought_only_responses_fail(self):
+        for response in (
+            types.GenerateContentResponse(),
+            types.GenerateContentResponse(prompt_feedback={"block_reason": "SAFETY"}),
+            types.GenerateContentResponse(candidates=[types.Candidate(finish_reason="STOP")]),
+            completed_content(None, None),
+            types.GenerateContentResponse(candidates=[types.Candidate(
+                finish_reason="STOP",
+                content=types.Content(parts=[types.Part(text="thought", thought=True)]),
+            )]),
+        ):
+            with self.subTest(response=response):
+                self.client.models.generate_content.return_value = response
+                with self.assertRaises(RuntimeError):
+                    self.generate()
 
     def test_text_only_response_is_preserved(self):
-        self.client.interactions.get.return_value = completed_interaction(None, "text only")
-        self.assertEqual(self.generate(), ("test-job", None, "image/png", "text only"))
+        self.client.models.generate_content.return_value = completed_content(None, "text only")
+        result = self.generate()
+        self.assertEqual(result[1:], (None, "image/png", "text only"))
+        self.assertEqual(result[0][-1].parts[0].text, "text only")
 
-    def test_installed_sdk_stream_and_result_parsing(self):
-        self.check_installed_sdk_stream_and_result_parsing(app.ADVANCED_MODEL, "4K")
-
-    def test_installed_sdk_nano_banana_21_request_and_result(self):
-        self.check_installed_sdk_stream_and_result_parsing(app.NANO_BANANA_21_MODEL, "2K")
-
-    def check_installed_sdk_stream_and_result_parsing(self, model, resolution):
-        interaction = {
-            "id": "test-job", "status": "completed", "object": "interaction",
-            "model": model,
-        }
-        events = [
-            {"event_type": "interaction.created", "interaction": {**interaction, "status": "in_progress"}},
-            {"event_type": "interaction.completed", "interaction": interaction},
-        ]
-        stream_data = "".join(
-            f"event: {event['event_type']}\ndata: {json.dumps(event)}\n\n"
-            for event in events
-        ) + "event: done\ndata: [DONE]\n\n"
-
+    def test_installed_sdk_sends_store_false_and_replays_signatures(self):
+        requests = []
         def send(request, **_kwargs):
-            if request.method == "POST":
-                body = json.loads(request.content)
-                self.assertTrue(body["stream"])
-                self.assertNotIn("background", body)
-                self.assertEqual(body["model"], model)
-                if model == app.NANO_BANANA_21_MODEL:
-                    self.assertEqual(body["response_format"], [
-                        {"type": "text"}, {"type": "image", "image_size": resolution},
-                    ])
-                    self.assertNotIn("generation_config", body)
-                    self.assertNotIn("response_modalities", body)
-                return httpx.Response(
-                    200, headers={"content-type": "text/event-stream"},
-                    content=stream_data, request=request,
-                )
-            self.assertEqual(request.method, "GET")
-            self.assertEqual(request.url.params["include_input"], "false")
-            return httpx.Response(200, json={
-                **interaction,
-                "steps": [{"type": "model_output", "content": [
-                    {"type": "text", "text": "done"},
-                    {"type": "image", "data": base64.b64encode(b"image").decode("ascii"), "mime_type": "image/png"},
-                ]}],
-            }, request=request)
+            self.assertEqual(request.method, "POST")
+            self.assertTrue(request.url.path.endswith(f"/models/{app.NANO_BANANA_21_MODEL}:generateContent"))
+            body = json.loads(request.content)
+            requests.append(body)
+            self.assertIs(body["store"], False)
+            self.assertNotIn("store", body["generationConfig"])
+            self.assertNotIn("previous_interaction_id", body)
+            self.assertEqual(body["generationConfig"]["imageConfig"], {"aspectRatio": "16:9", "imageSize": "4K"})
+            self.assertEqual(request.extensions["timeout"]["read"], 900)
+            return httpx.Response(
+                200, json=self.response.model_dump(mode="json", by_alias=True, exclude_none=True),
+                request=request,
+            )
 
         with patch.object(httpx.Client, "send", side_effect=send) as transport:
             with genai.Client(api_key="test-only") as client:
-                result = app.generate_image_via_interaction(
-                    client, model, "test", resolution=resolution
+                first = app.generate_image_via_content(
+                    client, app.NANO_BANANA_21_MODEL, "test",
+                    input_images=[(b"original", "image/png")], aspect_ratio="16:9", resolution="4K",
                 )
-        self.assertEqual(result, ("test-job", b"image", "image/png", "done"))
+                second = app.generate_image_via_content(
+                    client, app.NANO_BANANA_21_MODEL, "edit", history=first[0],
+                    input_images=[(b"extra", "image/jpeg")], aspect_ratio="16:9", resolution="4K",
+                )
         self.assertEqual(transport.call_count, 2)
+        self.assertEqual(second[1:], (b"image", "image/png", "done"))
+        self.assertEqual(requests[1]["contents"][0], requests[0]["contents"][0])
+        model_parts = requests[1]["contents"][1]["parts"]
+        self.assertEqual(base64.b64decode(model_parts[-1]["inlineData"]["data"]), b"image")
+        self.assertEqual(base64.b64decode(model_parts[-1]["thoughtSignature"]), b"image-signature")
+        self.assertEqual(base64.b64decode(requests[1]["contents"][2]["parts"][0]["inlineData"]["data"]), b"extra")
+
+    def test_installed_sdk_does_not_retry_generation_on_503(self):
+        def send(request, **_kwargs):
+            return httpx.Response(503, request=request, json={
+                "error": {"code": 503, "message": "unavailable", "status": "UNAVAILABLE"},
+            })
+        with patch.object(httpx.Client, "send", side_effect=send) as transport:
+            with genai.Client(api_key="test-only") as client:
+                with self.assertRaises(genai.errors.ServerError):
+                    app.generate_image_via_content(client, app.ADVANCED_MODEL, "test")
+        self.assertEqual(transport.call_count, 1)
 
 
 class ImageEndpointTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.output_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(app, "OUTPUTS_DIR", self.output_dir))
+        self.enterContext(patch.dict(app.image_chat_sessions, {}, clear=True))
+        self.client = MagicMock()
+        self.client.__enter__.return_value = self.client
+        self.enterContext(patch.object(app, "get_genai_client", return_value=self.client))
+        self.client.models.generate_content.return_value = completed_content(make_image_bytes(64, 64))
+
     async def test_default_model_and_resolution_in_both_http_endpoints(self):
-        with (
-            patch.object(app, "get_genai_client", return_value=Mock()),
-            patch.object(app, "generate_image_via_interaction", return_value=(
-                "test-job", None, "image/png", "text only",
-            )) as generate,
-            patch.dict(app.image_chat_sessions, {}, clear=True),
-        ):
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app.app), base_url="http://test",
-            ) as client:
-                config = (await client.get("/api/config")).json()
-                self.assertEqual(config["image_default_model"], "gemini-nano-banana-2.1")
-                for endpoint in ("text-to-image", "image-to-image"):
-                    with self.subTest(endpoint=endpoint):
-                        files = {"files": ("test.png", b"input", "image/png")} if endpoint == "image-to-image" else None
-                        response = await client.post(
-                            f"/api/{endpoint}", data={"prompt": "test"}, files=files,
-                        )
-                        self.assertEqual(response.status_code, 200, response.text)
-                        self.assertEqual(generate.call_args.args[1], "gemini-nano-banana-2.1")
-                        self.assertEqual(generate.call_args.kwargs["resolution"], "2K")
-                        session_id = response.json()["session_id"]
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app.app), base_url="http://test",
+        ) as client:
+            config = (await client.get("/api/config")).json()
+            self.assertEqual(config["image_default_model"], "gemini-nano-banana-2.1")
+            for endpoint in ("text-to-image", "image-to-image"):
+                with self.subTest(endpoint=endpoint):
+                    files = {"files": ("test.png", b"input", "image/png")} if endpoint == "image-to-image" else None
+                    response = await client.post(f"/api/{endpoint}", data={"prompt": "test"}, files=files)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    body = self.client.models.generate_content.call_args.kwargs
+                    self.assertEqual(body["model"], app.NANO_BANANA_21_MODEL)
+                    self.assertEqual(body["config"].image_config.image_size, "2K")
+                    self.assertIs(body["config"].store, False)
+                    session_id = response.json()["session_id"]
+                    history = app.image_chat_sessions[session_id]["history"]
+                    response = await client.post(f"/api/{endpoint}", data={
+                        "prompt": "edit", "is_new": "false", "session_id": session_id,
+                    })
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json()["session_id"], session_id)
+                    body = self.client.models.generate_content.call_args.kwargs
+                    self.assertEqual(body["contents"][:2], history)
+                    self.assertEqual(body["contents"][2].parts[-1].text, "edit")
+                    self.assertIs(body["config"].store, False)
+                    self.assertEqual(len(app.image_chat_sessions[session_id]["history"]), 4)
+                    if files:
                         response = await client.post(f"/api/{endpoint}", data={
-                            "prompt": "edit", "is_new": "false", "session_id": session_id,
-                        })
+                            "prompt": "add reference", "is_new": "false", "session_id": session_id,
+                        }, files={"files": ("extra.jpg", b"extra", "image/jpeg")})
                         self.assertEqual(response.status_code, 200, response.text)
-                        self.assertEqual(response.json()["session_id"], session_id)
-                        self.assertEqual(generate.call_args.kwargs["previous_interaction_id"], "test-job")
+                        contents = self.client.models.generate_content.call_args.kwargs["contents"]
+                        self.assertEqual(contents[-1].parts[0].inline_data.data, b"extra")
+        self.client.interactions.create.assert_not_called()
+        self.assertEqual(self.client.__exit__.call_count, 5)
+
+    async def test_text_only_then_failed_edit_preserves_session(self):
+        self.client.models.generate_content.return_value = completed_content(None, "text only")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app.app), base_url="http://test",
+        ) as client:
+            for endpoint in ("text-to-image", "image-to-image"):
+                with self.subTest(endpoint=endpoint):
+                    self.client.models.generate_content.side_effect = None
+                    files = {"files": ("test.png", b"input", "image/png")} if endpoint == "image-to-image" else None
+                    first = await client.post(f"/api/{endpoint}", data={"prompt": "test"}, files=files)
+                    self.assertEqual(first.status_code, 200, first.text)
+                    self.assertTrue(first.json()["text_only"])
+                    session_id = first.json()["session_id"]
+                    previous_session = app.image_chat_sessions[session_id]
+                    self.client.models.generate_content.side_effect = ValueError("API_KEY_INVALID")
+                    failed = await client.post(f"/api/{endpoint}", data={
+                        "prompt": "edit", "is_new": "false", "session_id": session_id,
+                    })
+                    self.assertEqual(failed.status_code, 401, failed.text)
+                    self.assertIs(app.image_chat_sessions[session_id], previous_session)
+                    self.assertEqual(len(previous_session["history"]), 2)
+        self.assertEqual(list(self.output_dir.iterdir()), [])
+
+    async def test_new_image_to_image_session_requires_an_image(self):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app.app), base_url="http://test",
+        ) as client:
+            response = await client.post("/api/image-to-image", data={"prompt": "test"})
+        self.assertEqual(response.status_code, 400)
+        self.client.models.generate_content.assert_not_called()
 
     async def test_both_endpoints_generate_outside_event_loop(self):
         event_loop_thread = threading.get_ident()
         worker_threads = []
 
-        def generate(*_args, **_kwargs):
+        def generate(**_kwargs):
             worker_threads.append(threading.get_ident())
-            return "test-job", None, "image/png", "text only"
+            return completed_content(None, "text only")
 
-        with (
-            patch.object(app, "get_genai_client", return_value=Mock()),
-            patch.object(app, "generate_image_via_interaction", side_effect=generate),
-            patch.dict(app.image_chat_sessions, {}, clear=True),
-        ):
+        with patch.object(self.client.models, "generate_content", side_effect=generate):
             responses = [
                 await app.text_to_image(
                     prompt="test", aspect_ratio="16:9", model=app.ADVANCED_MODEL,
@@ -290,10 +281,7 @@ class ImageEndpointTests(unittest.IsolatedAsyncioTestCase):
                 payload = json.loads(response.body)
                 self.assertEqual(payload["status"], "success")
                 self.assertTrue(payload["text_only"])
-                self.assertEqual(
-                    app.image_chat_sessions[payload["session_id"]]["interaction_id"],
-                    "test-job",
-                )
+                self.assertEqual(len(app.image_chat_sessions[payload["session_id"]]["history"]), 2)
         self.assertEqual(len(worker_threads), 2)
         self.assertTrue(all(worker != event_loop_thread for worker in worker_threads))
 
@@ -541,7 +529,31 @@ class OmniVideoModelTests(unittest.TestCase):
         for invalid in (2, 16, 0, -1):
             with self.subTest(duration=invalid), self.assertRaises(HTTPException) as ctx:
                 app.validate_video_options(app.OMNI_MODEL, "720p", invalid)
-            self.assertEqual(ctx.exception.status_code, 400)
+                self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_installed_sdk_omni_background_request_and_result(self):
+        def send(request, **_kwargs):
+            body = json.loads(request.content)
+            self.assertTrue(request.url.path.endswith("/interactions"))
+            self.assertEqual(body["model"], app.OMNI_MODEL)
+            self.assertTrue(body["background"])
+            self.assertEqual(body["response_format"]["duration"], "10s")
+            return httpx.Response(200, request=request, json={
+                "id": "omni-job", "object": "interaction", "status": "completed",
+                "model": app.OMNI_MODEL,
+                "steps": [{"type": "model_output", "content": [{
+                    "type": "video", "mime_type": "video/mp4",
+                    "data": base64.b64encode(b"fake-mp4").decode("ascii"),
+                }]}],
+            })
+        with (
+            patch.object(httpx.Client, "send", side_effect=send) as transport,
+            genai.Client(api_key="test-only") as client,
+            patch.object(app.genai, "Client", return_value=client),
+        ):
+            result = app._generate_omni_video_sync("waves", "720p", "16:9")
+        self.assertEqual(result, ("omni-job", b"fake-mp4"))
+        self.assertEqual(transport.call_count, 1)
 
 
 class OmniVideoEndpointTests(unittest.IsolatedAsyncioTestCase):

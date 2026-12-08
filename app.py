@@ -496,8 +496,8 @@ def start_video_job(operation) -> str:
     return job_id
 
 # 이미지 채팅 세션 저장소 (메모리)
-# Gemini 세션은 interaction을 생성한 API 키에 종속되므로 같은 client를 계속 사용한다.
-# session_id -> {"interaction_id": str, "client": client, "model": str} 매핑
+# Gemini 세션은 입력과 모델 응답을 thought_signature까지 보존하여 다음 요청에 전달한다.
+# session_id -> {"provider": str, "history": list[Content], "model": str} 매핑
 image_chat_sessions = {}
 
 # 로그인 설정
@@ -636,7 +636,7 @@ def parse_audio_mime_type(mime_type: str) -> dict:
 async def read_upload_images(files: list[UploadFile]) -> list[tuple[bytes, str]]:
     """업로드된 이미지 파일들을 (바이트, MIME) 튜플 리스트로 읽어 반환한다.
 
-    디스크에 저장하지 않고 메모리로만 읽어 Interactions API 입력으로 사용한다.
+    디스크에 저장하지 않고 메모리로만 읽어 생성 API 입력으로 사용한다.
 
     Args:
         files: FastAPI UploadFile 리스트.
@@ -797,138 +797,90 @@ async def generate_omni_video(
         "cumulative_duration_seconds": duration_seconds,
     })
 
-def generate_image_via_interaction(
+def generate_image_via_content(
     client: genai.Client,
     model: str,
     prompt: str,
-    previous_interaction_id: Optional[str] = None,
+    history: Optional[list[types.Content]] = None,
     input_images: Optional[list[tuple[bytes, str]]] = None,
     aspect_ratio: Optional[str] = None,
     resolution: Optional[str] = None,
-) -> tuple[Optional[str], Optional[bytes], str, str]:
-    """Interactions API로 이미지를 생성 또는 편집하고 결과를 반환한다.
+) -> tuple[list[types.Content], Optional[bytes], str, str]:
+    """generateContent로 이미지를 생성 또는 편집하고 대화 이력과 결과를 반환한다.
 
-    기존 generateContent + 수동 대화기록 관리 대신, 서버 사이드 상태(previous_interaction_id)를
-    사용하여 멀티턴을 처리한다. 이전 이미지 바이트를 직접 재전송할 필요가 없다.
+    store=False로 프로젝트 로그 저장을 끄고, 멀티턴 문맥은 메모리의 이력을 재전송한다.
+    응답 Content를 그대로 보관하여 이미지와 thought_signature를 함께 유지한다.
 
     Args:
         client: GenAI 클라이언트.
         model: 이미지 모델 이름.
         prompt: 사용자 프롬프트.
-        previous_interaction_id: 이어갈 이전 interaction ID. 없으면 새 대화 시작.
-        input_images: 입력 이미지 (바이트, MIME) 리스트. image-to-image 신규 생성 시 사용.
-        aspect_ratio: 이미지 비율(예: "16:9"). text-to-image에서만 사용.
-        resolution: 해상도. "0.5K"는 API 규격상 "512"로 매핑되며, 그 외("1K"/"2K"/"4K")는 그대로 전달.
+        history: 이전에 완료된 대화 이력. 없으면 새 대화 시작.
+        input_images: 이번 요청에 추가할 이미지 (바이트, MIME) 리스트.
+        aspect_ratio: 출력 이미지 비율(예: "16:9").
+        resolution: 해상도. "0.5K"는 API 규격상 "512"로 매핑한다.
 
     Returns:
-        (interaction_id, image_bytes, mime_type, text) 튜플.
+        (history, image_bytes, mime_type, text) 튜플.
         image_bytes는 이미지가 없으면 None(텍스트 전용 응답).
     """
-    # 입력 구성: 이미지(선택) + 텍스트
-    input_items: list[dict] = []
-    if input_images:
-        for img_bytes, img_mime in input_images:
-            input_items.append({
-                "type": "image",
-                "data": base64.b64encode(img_bytes).decode("utf-8"),
-                "mime_type": img_mime,
-            })
-    input_items.append({"type": "text", "text": prompt})
-
-    # 이미지 config (해상도/비율) - 신규 생성 턴에서만 사용
+    parts = [
+        types.Part.from_bytes(data=data, mime_type=mime_type)
+        for data, mime_type in (input_images or [])
+    ]
+    parts.append(types.Part.from_text(text=prompt))
+    # 실패한 요청이 기존 세션 이력을 변경하지 않도록 새 리스트를 사용한다.
+    contents = [*(history or []), types.Content(role="user", parts=parts)]
     image_config: dict = {}
     if aspect_ratio:
         image_config["aspect_ratio"] = aspect_ratio
     if resolution:
         image_config["image_size"] = "512" if resolution == "0.5K" else resolution
 
-    body: dict = {
-        "model": model,
-        "input": input_items,
-        "response_modalities": ["text", "image"],
-        "stream": True,
-        # 서버 사이드 상태 지속 저장 (멀티턴 편집 시 previous_interaction_id 참조 보장).
-        "store": True,
-    }
-    if previous_interaction_id:
-        # 편집(이어가기) 호출에는 generation_config/image_config를 재전송하지 않는다.
-        # 재전송하면 지연 후 서버가 404("Requested entity was not found")를 반환한다(검증 완료).
-        # 비율/해상도는 원본 interaction의 컨텍스트를 그대로 상속한다.
-        body["previous_interaction_id"] = previous_interaction_id
-    elif image_config:
-        body["generation_config"] = {"image_config": image_config}
-
-    if model == NANO_BANANA_21_MODEL:
-        # 신규 모델은 현재 Interactions API의 출력 형식 규격을 사용한다.
-        body.pop("response_modalities", None)
-        body.pop("generation_config", None)
-        body["response_format"] = [
-            {"type": "text"},
-            {"type": "image", **image_config},
-        ]
-
-    # 편집(이어가기) 턴은 preview 단계 Interactions API에서 간헐적으로
-    # thought_signature 오류가 발생할 수 있어 짧은 백오프로 재시도한다.
-    # not_found는 API 키 불일치 또는 만료된 interaction을 뜻하므로 재시도하지 않는다.
-    is_continuation = previous_interaction_id is not None
-    max_attempts = 3 if is_continuation else 1
-    interaction = None
-    for attempt in range(max_attempts):
-        interaction_id = None
-        try:
-            with client.interactions.create(**body, timeout=15 * 60) as stream:
-                for event in stream:
-                    if event.event_type == "interaction.created":
-                        interaction_id = event.interaction.id
-                        logger.info("Image streaming interaction started: %s", interaction_id)
-                    elif event.event_type == "interaction.completed":
-                        interaction = event.interaction
-                        break
-                    elif event.event_type == "error":
-                        raise RuntimeError(event.error.message)
-            if interaction is None:
-                raise RuntimeError(tr(
-                    f"이미지 생성 스트림이 완료 전에 종료되었습니다. (ID: {interaction_id})",
-                    f"Image generation stream ended before completion. (ID: {interaction_id})",
-                ))
-            break
-        except Exception as exc:
-            message = str(exc)
-            transient = "thought_signature" in message
-            if is_continuation and transient and not interaction_id and attempt < max_attempts - 1:
-                logger.warning(
-                    f"Transient interaction error on edit turn "
-                    f"(attempt {attempt + 1}/{max_attempts}), retrying: {message[:120]}"
-                )
-                time.sleep(1.5 * (attempt + 1))
-                continue
-            raise
-
-    interaction_id = getattr(interaction, "id", None)
-    if not interaction_id:
-        raise RuntimeError(tr("이미지 생성 작업 ID를 받지 못했습니다.", "Did not receive an image generation job ID."))
-    status = str(getattr(interaction, "status", "")).lower()
-    if status != "completed":
-        raise RuntimeError(tr(
-            f"이미지 생성 작업이 {status} 상태로 종료되었습니다. (ID: {interaction_id})",
-            f"Image generation job ended with status {status}. (ID: {interaction_id})",
-        ))
-    interaction = call_with_transient_retry(
-        "image interaction result retrieval",
-        lambda: client.interactions.get(id=interaction_id, include_input=False, timeout=15 * 60),
+    response = client.models.generate_content(
+        model=model,
+        contents=contents,
+        config=types.GenerateContentConfig(
+            store=False,
+            response_modalities=["TEXT", "IMAGE"],
+            image_config=types.ImageConfig(**image_config) if image_config else None,
+            http_options=types.HttpOptions(
+                timeout=15 * 60 * 1000,
+                # 생성 요청은 중복 생성과 과금을 피하기 위해 자동 재시도하지 않는다.
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
+        ),
     )
+    if not response.candidates:
+        reason = getattr(response.prompt_feedback, "block_reason", None) or "no candidates"
+        raise RuntimeError(tr(f"이미지 생성 응답이 없습니다: {reason}", f"No image generation response: {reason}"))
+    candidate = response.candidates[0]
+    if candidate.finish_reason != types.FinishReason.STOP:
+        reason = candidate.finish_reason or "unknown"
+        raise RuntimeError(tr(
+            f"이미지 생성이 완료되지 않았습니다: {reason}",
+            f"Image generation did not complete: {reason}",
+        ))
+    model_content = candidate.content
+    if model_content is None or not model_content.parts:
+        raise RuntimeError(tr("응답 데이터 없음", "No response data"))
 
-    # 출력 파싱
-    text = interaction.output_text or ""
+    text_parts = []
     image_bytes: Optional[bytes] = None
     mime_type = "image/png"
-    out_img = getattr(interaction, "output_image", None)
-    if out_img and out_img.data:
-        data = out_img.data
-        image_bytes = data if isinstance(data, bytes) else base64.b64decode(data)
-        mime_type = out_img.mime_type or "image/jpeg"
-
-    return interaction.id, image_bytes, mime_type, text
+    for part in model_content.parts:
+        if part.thought:
+            continue
+        if part.text:
+            text_parts.append(part.text)
+        image = part.inline_data
+        if image_bytes is None and image and image.data and (image.mime_type or "").startswith("image/"):
+            image_bytes = image.data
+            mime_type = image.mime_type
+    text = "".join(text_parts)
+    if not image_bytes and not text:
+        raise RuntimeError(tr("응답 데이터 없음", "No response data"))
+    return [*contents, model_content], image_bytes, mime_type, text
 
 
 # OpenAI GPT Image 2.6 해상도/비율 매핑 테이블 (가로/세로 16의 배수, 1:3~3:1, 최대 3840x2160)
@@ -1753,7 +1705,7 @@ async def text_to_image(
     quality: str = Form("auto"),
     complexity: str = Form("high"),
 ):
-    """Text to Image 작업 (Gemini Interactions API 및 OpenAI Images API 지원)."""
+    """Text to Image 작업 (Gemini generateContent 및 OpenAI Images API 지원)."""
     try:
         if model is None:
             model = IMAGE_DEFAULT_MODEL
@@ -1810,8 +1762,7 @@ async def text_to_image(
                 "session_id": current_session_id,
             })
 
-        # Multi-turn 모드: 이전 interaction ID를 이어받아 서버 사이드 상태로 편집
-        previous_interaction_id: Optional[str] = None
+        history: Optional[list[types.Content]] = None
         if continue_session:
             session = image_chat_sessions[session_id]
             if session.get("provider") == "openai":
@@ -1822,38 +1773,34 @@ async def text_to_image(
                         "The previous session was created with a different provider. Please start a new session.",
                     ),
                 )
-            previous_interaction_id = session.get("interaction_id")
-            if not previous_interaction_id:
+            history = session.get("history")
+            if not history:
                 raise HTTPException(status_code=400, detail=tr("편집할 이전 세션 정보가 없습니다.", "No previous session to edit."))
-            client = session.get("client")
-            if client is None:
-                raise HTTPException(status_code=409, detail=tr("이전 세션을 이어갈 수 없습니다. 새로 만들기를 선택해 주세요.", "Cannot continue the previous session. Please start a new one."))
-            logger.info(f"Continuing interaction: {previous_interaction_id} (session: {session_id})")
-        else:
-            client = get_genai_client()
+            logger.info("Continuing image session: %s", session_id)
 
-        logger.info("Calling Interactions API...")
-        interaction_id, image_bytes, mime_type, text_response = await asyncio.to_thread(
-            generate_image_via_interaction,
-            client,
-            model,
-            prompt,
-            previous_interaction_id=previous_interaction_id,
-            aspect_ratio=aspect_ratio,
-            resolution=resolution,
-        )
+        logger.info("Calling generateContent API with store=False...")
+        with get_genai_client() as client:
+            history, image_bytes, mime_type, text_response = await asyncio.to_thread(
+                generate_image_via_content,
+                client,
+                model,
+                prompt,
+                history=history,
+                aspect_ratio=aspect_ratio,
+                resolution=resolution,
+            )
 
         # 세션 ID 결정 (이어가기면 기존 유지, 아니면 신규 발급)
         current_session_id = session_id if continue_session else str(uuid.uuid4())
         if not continue_session:
             logger.info(f"Created new chat session: {current_session_id}")
 
-        # 다음 턴을 위해 최신 interaction ID 저장
+        # 완료된 입력과 모델 응답을 다음 편집 요청에 사용할 이력으로 저장한다.
         image_chat_sessions[current_session_id] = {
             "provider": "gemini",
-            "interaction_id": interaction_id,
-            "client": client,
+            "history": history,
             "model": model,
+            "aspect_ratio": aspect_ratio,
         }
 
         if image_bytes:
@@ -1905,7 +1852,7 @@ async def image_to_image(
     quality: str = Form("auto"),
     complexity: str = Form("high"),
 ):
-    """Image to Image 작업 (Gemini Interactions API 및 OpenAI Images API 지원)."""
+    """Image to Image 작업 (Gemini generateContent 및 OpenAI Images API 지원)."""
     try:
         if model is None:
             model = IMAGE_DEFAULT_MODEL
@@ -1967,11 +1914,12 @@ async def image_to_image(
                 "session_id": current_session_id,
             })
 
-        previous_interaction_id: Optional[str] = None
+        history: Optional[list[types.Content]] = None
         input_images: Optional[list[tuple[bytes, str]]] = None
+        aspect_ratio: Optional[str] = None
 
         if continue_session:
-            # Multi-turn 편집: 서버 사이드 상태를 이어받음 (이전 이미지 재전송 불필요)
+            # 이전 입력과 모델 응답 전체를 이번 편집 요청에 함께 전달한다.
             session = image_chat_sessions[session_id]
             if session.get("provider") == "openai":
                 raise HTTPException(
@@ -1981,16 +1929,14 @@ async def image_to_image(
                         "The previous session was created with a different provider. Please start a new session.",
                     ),
                 )
-            previous_interaction_id = session.get("interaction_id")
-            if not previous_interaction_id:
+            history = session.get("history")
+            if not history:
                 raise HTTPException(status_code=400, detail=tr("편집할 이전 세션 정보가 없습니다.", "No previous session to edit."))
-            client = session.get("client")
-            if client is None:
-                raise HTTPException(status_code=409, detail=tr("이전 세션을 이어갈 수 없습니다. 새로 만들기를 선택해 주세요.", "Cannot continue the previous session. Please start a new one."))
+            aspect_ratio = session.get("aspect_ratio")
             # 편집 중 추가 참조 이미지를 올린 경우 함께 전달
             if files:
                 input_images = await read_upload_images(files[:14])
-            logger.info(f"Continuing image interaction: {previous_interaction_id} (session: {session_id})")
+            logger.info("Continuing image-to-image session: %s", session_id)
         else:
             # 새 세션: 업로드 이미지 + 프롬프트로 생성
             if not files:
@@ -1999,29 +1945,30 @@ async def image_to_image(
             files_to_process = files[:14]
             logger.info(f"Processing {len(files_to_process)} images for image-to-image with model {model}")
             input_images = await read_upload_images(files_to_process)
-            client = get_genai_client()
 
-        logger.info("Calling Interactions API...")
-        interaction_id, image_bytes, mime_type, text_response = await asyncio.to_thread(
-            generate_image_via_interaction,
-            client,
-            model,
-            prompt,
-            previous_interaction_id=previous_interaction_id,
-            input_images=input_images,
-            resolution=resolution,
-        )
+        logger.info("Calling generateContent API with store=False...")
+        with get_genai_client() as client:
+            history, image_bytes, mime_type, text_response = await asyncio.to_thread(
+                generate_image_via_content,
+                client,
+                model,
+                prompt,
+                history=history,
+                input_images=input_images,
+                aspect_ratio=aspect_ratio,
+                resolution=resolution,
+            )
 
         current_session_id = session_id if continue_session else str(uuid.uuid4())
         if not continue_session:
             logger.info(f"Created new chat session for image-to-image: {current_session_id}")
 
-        # 다음 턴을 위해 최신 interaction ID 저장
+        # 완료된 입력과 모델 응답을 다음 편집 요청에 사용할 이력으로 저장한다.
         image_chat_sessions[current_session_id] = {
             "provider": "gemini",
-            "interaction_id": interaction_id,
-            "client": client,
+            "history": history,
             "model": model,
+            "aspect_ratio": aspect_ratio,
         }
 
         if image_bytes:
