@@ -808,7 +808,8 @@ def generate_image_via_content(
 ) -> tuple[list[types.Content], Optional[bytes], str, str]:
     """generateContent로 이미지를 생성 또는 편집하고 대화 이력과 결과를 반환한다.
 
-    store=False로 프로젝트 로그 저장을 끄고, 멀티턴 문맥은 메모리의 이력을 재전송한다.
+    STORE 환경 변수가 true이면 프로젝트 로그를 저장하며, 기본값은 false이다.
+    멀티턴 문맥은 메모리의 이력을 재전송한다.
     응답 Content를 그대로 보관하여 이미지와 thought_signature를 함께 유지한다.
 
     Args:
@@ -837,11 +838,13 @@ def generate_image_via_content(
     if resolution:
         image_config["image_size"] = "512" if resolution == "0.5K" else resolution
 
+    store = os.getenv("STORE", "false").strip().lower() == "true"
+    logger.info("Calling generateContent API with store=%s...", store)
     response = client.models.generate_content(
         model=model,
         contents=contents,
         config=types.GenerateContentConfig(
-            store=False,
+            store=store,
             response_modalities=["TEXT", "IMAGE"],
             image_config=types.ImageConfig(**image_config) if image_config else None,
             http_options=types.HttpOptions(
@@ -1778,7 +1781,6 @@ async def text_to_image(
                 raise HTTPException(status_code=400, detail=tr("편집할 이전 세션 정보가 없습니다.", "No previous session to edit."))
             logger.info("Continuing image session: %s", session_id)
 
-        logger.info("Calling generateContent API with store=False...")
         with get_genai_client() as client:
             history, image_bytes, mime_type, text_response = await asyncio.to_thread(
                 generate_image_via_content,
@@ -1946,7 +1948,6 @@ async def image_to_image(
             logger.info(f"Processing {len(files_to_process)} images for image-to-image with model {model}")
             input_images = await read_upload_images(files_to_process)
 
-        logger.info("Calling generateContent API with store=False...")
         with get_genai_client() as client:
             history, image_bytes, mime_type, text_response = await asyncio.to_thread(
                 generate_image_via_content,

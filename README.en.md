@@ -11,8 +11,8 @@ A FastAPI-based web application for generating images, videos, and speech with t
 ## Features
 
 ### Supported Tasks
-- **Text to Image**: Generate images from a text prompt (Gemini generateContent, `store=False`)
-- **Image to Image**: Generate new images based on input images (Gemini generateContent, `store=False`)
+- **Text to Image**: Generate images from a text prompt (Gemini generateContent, `store=False` by default)
+- **Image to Image**: Generate new images based on input images (Gemini generateContent, `store=False` by default)
 - **Text to Video**: Generate videos from a text prompt with Gemini Omni 1.2 Flash
 - **Image to Video**: Turn input images into a video with Gemini Omni 1.2 Flash
 - **Text to Speech**: Single-speaker narration and two-speaker dialogue with Gemini 3.8 Flash / Flash-Lite TTS (30 voices, Interactions API)
@@ -185,7 +185,8 @@ To register it as a Windows service, NSSM (Non-Sucking Service Manager) is recom
 
 ### Image Requests
 
-- Gemini image generation and editing use `generateContent` with `store=False`, excluding the requests and responses from AI Studio project logs.
+- Gemini image generation and editing use `generateContent` with `store=False` by default, excluding the requests and responses from AI Studio project logs.
+- Set `STORE=true` in `.env` to send `store=True`. Matching ignores case and surrounding whitespace; all other values or an unset variable use `store=False`. Restart the server after changing `.env`.
 - Follow-up edits resend the full conversation from application memory, including input images and model response `thought_signature` fields. Restarting the server resets editing sessions.
 - Requires `google-genai>=3.8.0,<4.0.0`; `uv.lock` pins version 3.8.0.
 

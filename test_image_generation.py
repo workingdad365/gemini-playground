@@ -34,6 +34,8 @@ def completed_content(image_data=b"image", text="done", finish_reason="STOP"):
 
 class ImageGenerationTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(app.os.environ))
+        app.os.environ.pop("STORE", None)
         self.client = Mock()
         self.response = completed_content()
         self.client.models.generate_content.return_value = self.response
@@ -133,40 +135,50 @@ class ImageGenerationTests(unittest.TestCase):
         self.assertEqual(result[1:], (None, "image/png", "text only"))
         self.assertEqual(result[0][-1].parts[0].text, "text only")
 
-    def test_installed_sdk_sends_store_false_and_replays_signatures(self):
-        requests = []
-        def send(request, **_kwargs):
-            self.assertEqual(request.method, "POST")
-            self.assertTrue(request.url.path.endswith(f"/models/{app.NANO_BANANA_21_MODEL}:generateContent"))
-            body = json.loads(request.content)
-            requests.append(body)
-            self.assertIs(body["store"], False)
-            self.assertNotIn("store", body["generationConfig"])
-            self.assertNotIn("previous_interaction_id", body)
-            self.assertEqual(body["generationConfig"]["imageConfig"], {"aspectRatio": "16:9", "imageSize": "4K"})
-            self.assertEqual(request.extensions["timeout"]["read"], 900)
-            return httpx.Response(
-                200, json=self.response.model_dump(mode="json", by_alias=True, exclude_none=True),
-                request=request,
-            )
+    def test_installed_sdk_uses_store_environment_and_replays_signatures(self):
+        for value, expected_store in (
+            (None, False), ("false", False), ("true", True),
+            (" TRUE ", True), ("", False), ("invalid", False),
+        ):
+            with self.subTest(store=value):
+                if value is None:
+                    app.os.environ.pop("STORE", None)
+                else:
+                    app.os.environ["STORE"] = value
+                requests = []
 
-        with patch.object(httpx.Client, "send", side_effect=send) as transport:
-            with genai.Client(api_key="test-only") as client:
-                first = app.generate_image_via_content(
-                    client, app.NANO_BANANA_21_MODEL, "test",
-                    input_images=[(b"original", "image/png")], aspect_ratio="16:9", resolution="4K",
-                )
-                second = app.generate_image_via_content(
-                    client, app.NANO_BANANA_21_MODEL, "edit", history=first[0],
-                    input_images=[(b"extra", "image/jpeg")], aspect_ratio="16:9", resolution="4K",
-                )
-        self.assertEqual(transport.call_count, 2)
-        self.assertEqual(second[1:], (b"image", "image/png", "done"))
-        self.assertEqual(requests[1]["contents"][0], requests[0]["contents"][0])
-        model_parts = requests[1]["contents"][1]["parts"]
-        self.assertEqual(base64.b64decode(model_parts[-1]["inlineData"]["data"]), b"image")
-        self.assertEqual(base64.b64decode(model_parts[-1]["thoughtSignature"]), b"image-signature")
-        self.assertEqual(base64.b64decode(requests[1]["contents"][2]["parts"][0]["inlineData"]["data"]), b"extra")
+                def send(request, **_kwargs):
+                    self.assertEqual(request.method, "POST")
+                    self.assertTrue(request.url.path.endswith(f"/models/{app.NANO_BANANA_21_MODEL}:generateContent"))
+                    body = json.loads(request.content)
+                    requests.append(body)
+                    self.assertIs(body["store"], expected_store)
+                    self.assertNotIn("store", body["generationConfig"])
+                    self.assertNotIn("previous_interaction_id", body)
+                    self.assertEqual(body["generationConfig"]["imageConfig"], {"aspectRatio": "16:9", "imageSize": "4K"})
+                    self.assertEqual(request.extensions["timeout"]["read"], 900)
+                    return httpx.Response(
+                        200, json=self.response.model_dump(mode="json", by_alias=True, exclude_none=True),
+                        request=request,
+                    )
+
+                with patch.object(httpx.Client, "send", side_effect=send) as transport:
+                    with genai.Client(api_key="test-only") as client:
+                        first = app.generate_image_via_content(
+                            client, app.NANO_BANANA_21_MODEL, "test",
+                            input_images=[(b"original", "image/png")], aspect_ratio="16:9", resolution="4K",
+                        )
+                        second = app.generate_image_via_content(
+                            client, app.NANO_BANANA_21_MODEL, "edit", history=first[0],
+                            input_images=[(b"extra", "image/jpeg")], aspect_ratio="16:9", resolution="4K",
+                        )
+                self.assertEqual(transport.call_count, 2)
+                self.assertEqual(second[1:], (b"image", "image/png", "done"))
+                self.assertEqual(requests[1]["contents"][0], requests[0]["contents"][0])
+                model_parts = requests[1]["contents"][1]["parts"]
+                self.assertEqual(base64.b64decode(model_parts[-1]["inlineData"]["data"]), b"image")
+                self.assertEqual(base64.b64decode(model_parts[-1]["thoughtSignature"]), b"image-signature")
+                self.assertEqual(base64.b64decode(requests[1]["contents"][2]["parts"][0]["inlineData"]["data"]), b"extra")
 
     def test_installed_sdk_does_not_retry_generation_on_503(self):
         def send(request, **_kwargs):
@@ -182,6 +194,8 @@ class ImageGenerationTests(unittest.TestCase):
 
 class ImageEndpointTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.enterContext(patch.dict(app.os.environ))
+        app.os.environ.pop("STORE", None)
         self.output_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(app, "OUTPUTS_DIR", self.output_dir))
         self.enterContext(patch.dict(app.image_chat_sessions, {}, clear=True))

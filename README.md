@@ -11,8 +11,8 @@ FastAPI 기반 웹 애플리케이션으로 Google Gemini API를 활용한 이�
 ## 주요 기능
 
 ### 지원 작업
-- **Text to Image**: 텍스트 프롬프트로 이미지 생성 (Gemini generateContent, `store=False`)
-- **Image to Image**: 입력 이미지를 기반으로 새로운 이미지 생성 (Gemini generateContent, `store=False`)
+- **Text to Image**: 텍스트 프롬프트로 이미지 생성 (Gemini generateContent, 기본 `store=False`)
+- **Image to Image**: 입력 이미지를 기반으로 새로운 이미지 생성 (Gemini generateContent, 기본 `store=False`)
 - **Text to Video**: Gemini Omni 1.2 Flash로 텍스트 프롬프트에서 비디오 생성
 - **Image to Video**: Gemini Omni 1.2 Flash로 입력 이미지를 비디오로 변환
 - **Text to Speech**: Gemini 3.8 Flash / Flash-Lite TTS로 단일 낭독 및 두 화자 대화 생성 (30가지 음성, Interactions API)
@@ -185,7 +185,8 @@ start_server.bat
 
 ### 이미지 생성 요청
 
-- Gemini 이미지 생성과 편집은 `generateContent`의 `store=False`로 호출한다. AI Studio 프로젝트 로그에 해당 요청과 응답을 저장하지 않는다.
+- Gemini 이미지 생성과 편집은 기본적으로 `generateContent`의 `store=False`로 호출하여 AI Studio 프로젝트 로그에 해당 요청과 응답을 저장하지 않는다.
+- `.env`에 `STORE=true`를 지정하면 `store=True`로 호출한다. 값은 대소문자와 앞뒤 공백을 무시하며, `true` 이외의 값이나 미설정 상태에서는 `store=False`를 사용한다. `.env` 변경 후에는 서버를 재시작한다.
 - 이어서 편집할 때는 입력 이미지와 모델 응답의 `thought_signature`를 포함한 전체 대화 이력을 애플리케이션 메모리에서 재전송한다. 서버를 재시작하면 편집 세션이 초기화된다.
 - SDK 의존성은 `google-genai>=3.8.0,<4.0.0`이며, `uv.lock`에는 3.8.0을 고정한다.
 
