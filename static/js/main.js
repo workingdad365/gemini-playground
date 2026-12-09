@@ -579,6 +579,7 @@ function updateResolutionVisibility() {
             : r.v === defaultRatio;
         aspectRatio.appendChild(opt);
     });
+    updateImageToolsUI();
     updateEstimatedCost();
 }
 
@@ -670,7 +671,10 @@ videoResolution.addEventListener('change', updateEstimatedCost);
 if (videoDuration) {
     videoDuration.addEventListener('change', updateEstimatedCost);
 }
-imageResolution.addEventListener('change', updateEstimatedCost);
+imageResolution.addEventListener('change', () => {
+    updateImageSettingsSummary();
+    updateEstimatedCost();
+});
 
 // 파일 선택
 fileInput.addEventListener('change', (e) => {
@@ -844,6 +848,7 @@ async function executeTextToImage(prompt, aspectRatio, model, resolution, isNew 
     formData.append('model', model);
     formData.append('resolution', resolution);
     formData.append('is_new', isNew);
+    if (model === modelConfig.nano_banana_3_model) formData.append('background', selectedImageBackground());
     if (isOpenAIImageModel(model)) {
         formData.append('quality', imageQuality.value);
         formData.append('complexity', imageComplexity.value);
@@ -877,6 +882,7 @@ async function executeImageToImage(prompt, files, model, resolution, isNew = tru
     formData.append('model', model);
     formData.append('resolution', resolution);
     formData.append('is_new', isNew);
+    if (model === modelConfig.nano_banana_3_model) formData.append('background', selectedImageBackground());
     if (isOpenAIImageModel(model)) {
         formData.append('quality', imageQuality.value);
         formData.append('complexity', imageComplexity.value);
@@ -1127,14 +1133,8 @@ function displayResult(result, operation) {
     let content = '';
     
     if (fileType === 'image') {
-        content = `
-            <img src="${result.output_file}" class="result-media mb-3" alt="Generated Image">
-            <div>
-                <a href="${result.output_file}" download class="btn btn-primary">
-                    <i class="bi bi-download"></i> ${t('common.download')}
-                </a>
-            </div>
-        `;
+        displayImageResult(result);
+        return;
     } else if (fileType === 'video') {
         content = `
             <video controls class="result-media mb-3">
@@ -1491,6 +1491,7 @@ function renderGallery(images, isFirstPage) {
 // 이미지 뷰어 모달 열기
 function openImageViewer(img) {
     currentViewerImage = img;
+    updateViewerImageTools(img);
     const isVideo = img.media_type === 'video';
     viewerTitle.innerHTML = `<i class="bi ${isVideo ? 'bi-film' : 'bi-image'} me-2"></i><span data-i18n="${isVideo ? 'viewer.video' : 'viewer.image'}"></span>`;
     applyI18n(viewerTitle);
@@ -1605,6 +1606,7 @@ langSelect.addEventListener('change', () => {
     setLang(langSelect.value);
     populateVideoDurations();
     updateEstimatedCost();
+    updateImageSettingsSummary();
     if (selectedFiles.length > 0) {
         updateImagePreview();
     }

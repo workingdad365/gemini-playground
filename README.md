@@ -179,6 +179,7 @@ start_server.bat
 ### 작업 실행
 - `POST /api/text-to-image` - 텍스트로 이미지 생성
 - `POST /api/image-to-image` - 이미지로 이미지 생성
+- `GET /api/image-info/{filename}` - 출력 이미지 크기 / 형식 / 실제 투명도 조회
 - `POST /api/text-to-video` - 텍스트로 비디오 생성
 - `POST /api/image-to-video` - 이미지로 비디오 생성
 - `POST /api/text-to-speech` - 텍스트로 음성 생성
@@ -191,6 +192,12 @@ start_server.bat
 - `.env`에 `STORE=true`를 지정하면 `store=True`로 호출한다. 값은 대소문자와 앞뒤 공백을 무시하며, `true` 이외의 값이나 미설정 상태에서는 `store=False`를 사용한다. `.env` 변경 후에는 서버를 재시작한다.
 - 이어서 편집할 때는 입력 이미지와 모델 응답의 `thought_signature`를 포함한 전체 대화 이력을 애플리케이션 메모리에서 재전송한다. 서버를 재시작하면 편집 세션이 초기화된다.
 - SDK 의존성은 `google-genai>=3.8.0,<4.0.0`이며, `uv.lock`에는 3.8.0을 고정한다.
+
+### 투명 PNG
+
+- Nano Banana 3의 이미지 생성 / 편집 설정에서 배경을 자동 / 불투명 / 투명 PNG로 선택한다. `background` Form 필드는 `AUTO` / `OPAQUE` / `TRANSPARENT`를 받으며 기본값은 `AUTO`이다. 같은 모델로 이어서 편집할 때 생략하면 이전 배경 옵션을 유지한다.
+- 불투명 / 투명 옵션은 `v1beta`의 `image_config.background`로 전달한다. 투명 출력은 API의 기본 PNG 형식을 사용하며, 원본과 썸네일의 알파 채널을 보존한다.
+- 결과 / 갤러리의 체커보드와 원본 뷰어의 체커보드 / 흰색 / 검정 선택은 미리보기에만 적용한다. 크기 / 투명도 표시는 실제 이미지 픽셀을 검사하며 다운로드 파일은 변경하지 않는다.
 
 ### 음성 생성 요청
 

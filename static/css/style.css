@@ -747,6 +747,68 @@ textarea.form-control {
 }
 
 /* ===== 모달 ===== */
+.settings-heading {
+    min-width: 0;
+    padding-right: 0.75rem;
+}
+
+.checkerboard,
+.gallery-thumb-item,
+.image-preview-item {
+    background-color: #fff;
+    background-image: conic-gradient(#e1dfda 25%, #fff 0 50%, #e1dfda 0 75%, #fff 0);
+    background-size: 20px 20px;
+}
+
+.image-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.preview-background-select {
+    width: auto;
+    max-width: 12rem;
+}
+
+.image-stage {
+    overflow: auto;
+    max-height: 65vh;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+}
+
+.image-stage img,
+#resultCard .image-stage img {
+    display: block;
+    width: auto;
+    height: auto;
+    max-width: 100%;
+    max-height: 62vh;
+    margin: auto;
+    object-fit: contain;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+.image-stage.actual-size img,
+#resultCard .image-stage.actual-size img {
+    max-width: none;
+    max-height: none;
+}
+
+.image-stage[data-background="white"],
+.image-stage[data-background="black"] {
+    background-image: none;
+    background-color: #fff;
+}
+
+.image-stage[data-background="black"] {
+    background-color: #000;
+}
+
 .modal-content {
     border: 1px solid var(--border-color);
     border-radius: var(--radius-lg);
@@ -1069,6 +1131,12 @@ textarea.form-control {
     #resultCard .result-media {
         max-height: max(200px, calc(100vh - 28rem));
         max-height: max(200px, calc(100dvh - 28rem));
+    }
+
+    #resultCard .image-stage,
+    #resultCard .image-stage:not(.actual-size) img {
+        max-height: max(200px, calc(100vh - 33rem));
+        max-height: max(200px, calc(100dvh - 33rem));
     }
 
     /* 로그 카드: 결과가 있으면 하단 고정 높이, 없으면 남는 높이 전부 사용 */

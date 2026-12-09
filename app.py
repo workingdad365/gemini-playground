@@ -17,7 +17,7 @@ import uuid
 import wave
 from datetime import date, datetime, timezone
 from io import BytesIO
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 from pathlib import Path
 
 import secrets
@@ -128,7 +128,7 @@ OUTPUTS_DIR.mkdir(exist_ok=True)
 def compute_asset_version() -> str:
     """정적 자산(css/js)의 최종 수정 시각 기반 캐시 무효화용 버전 문자열을 생성한다.
 
-    style.css, i18n.js, main.js 중 가장 최근 수정 시각(epoch 초)을 버전으로 사용한다.
+    CSS / JS 자산 중 가장 최근 수정 시각(epoch 초)을 버전으로 사용한다.
     파일이 실제로 변경되었을 때만 버전이 바뀌므로, 변경이 없으면 브라우저 캐시가
     그대로 재사용되어 불필요한 재다운로드가 발생하지 않는다.
 
@@ -139,6 +139,7 @@ def compute_asset_version() -> str:
         STATIC_DIR / "css" / "style.css",
         STATIC_DIR / "js" / "i18n.js",
         STATIC_DIR / "js" / "main.js",
+        STATIC_DIR / "js" / "image-tools.js",
     ]
     latest_mtime = 0.0
     for asset in asset_files:
@@ -809,6 +810,7 @@ def generate_image_via_content(
     input_images: Optional[list[tuple[bytes, str]]] = None,
     aspect_ratio: Optional[str] = None,
     resolution: Optional[str] = None,
+    background: Optional[str] = None,
 ) -> tuple[list[types.Content], Optional[bytes], str, str]:
     """generateContent로 이미지를 생성 또는 편집하고 대화 이력과 결과를 반환한다.
 
@@ -824,6 +826,7 @@ def generate_image_via_content(
         input_images: 이번 요청에 추가할 이미지 (바이트, MIME) 리스트.
         aspect_ratio: 출력 이미지 비율(예: "16:9").
         resolution: 해상도. "0.5K"는 API 규격상 "512"로 매핑한다.
+        background: Nano Banana 3의 AUTO / OPAQUE / TRANSPARENT 배경 옵션.
 
     Returns:
         (history, image_bytes, mime_type, text) 튜플.
@@ -841,6 +844,9 @@ def generate_image_via_content(
         image_config["aspect_ratio"] = aspect_ratio
     if resolution:
         image_config["image_size"] = "512" if resolution == "0.5K" else resolution
+    background = resolve_image_background(model, background)
+    if background in {"OPAQUE", "TRANSPARENT"}:
+        image_config["background"] = background
 
     store = os.getenv("STORE", "false").strip().lower() == "true"
     logger.info("Calling generateContent API with store=%s...", store)
@@ -852,14 +858,35 @@ def generate_image_via_content(
             response_modalities=["TEXT", "IMAGE"],
             image_config=types.ImageConfig(**image_config) if image_config else None,
             http_options=types.HttpOptions(
-                # Nano Banana 3의 8K 출력은 v1beta에서 지원한다.
-                api_version="v1beta" if model == NANO_BANANA_3_MODEL and resolution == "8K" else None,
+                # 8K 출력과 명시적인 배경 옵션은 v1beta에서 지원한다.
+                api_version="v1beta" if model == NANO_BANANA_3_MODEL and (
+                    resolution == "8K" or "background" in image_config
+                ) else None,
                 timeout=15 * 60 * 1000,
                 # 생성 요청은 중복 생성과 과금을 피하기 위해 자동 재시도하지 않는다.
                 retry_options=types.HttpRetryOptions(attempts=1),
             ),
         ),
     )
+    model_content, image_bytes, mime_type, text = parse_image_response(response)
+    if background == "TRANSPARENT" and image_bytes and mime_type != "image/png":
+        raise RuntimeError(tr("투명 배경 응답이 PNG 형식이 아닙니다.", "Transparent output is not a PNG image."))
+    return [*contents, model_content], image_bytes, mime_type, text
+
+
+def resolve_image_background(model: str, background: Optional[str], session: Optional[dict] = None) -> str:
+    """배경 옵션을 검증하고 생략된 편집 옵션은 같은 모델의 세션에서 상속한다."""
+    if background is None:
+        background = (session or {}).get("background", "AUTO") if (session or {}).get("model") == model else "AUTO"
+    if background not in {"AUTO", "OPAQUE", "TRANSPARENT"}:
+        raise HTTPException(status_code=400, detail=tr("잘못된 배경 옵션입니다.", "Invalid background option."))
+    if model != NANO_BANANA_3_MODEL and background != "AUTO":
+        raise HTTPException(status_code=400, detail=tr("배경 옵션은 Nano Banana 3에서 지원합니다.", "Background options require Nano Banana 3."))
+    return background
+
+
+def parse_image_response(response) -> tuple[types.Content, Optional[bytes], str, str]:
+    """완료된 응답에서 표시할 이미지와 텍스트를 추출한다."""
     if not response.candidates:
         reason = getattr(response.prompt_feedback, "block_reason", None) or "no candidates"
         raise RuntimeError(tr(f"이미지 생성 응답이 없습니다: {reason}", f"No image generation response: {reason}"))
@@ -889,7 +916,24 @@ def generate_image_via_content(
     text = "".join(text_parts)
     if not image_bytes and not text:
         raise RuntimeError(tr("응답 데이터 없음", "No response data"))
-    return [*contents, model_content], image_bytes, mime_type, text
+    return model_content, image_bytes, mime_type, text
+
+
+def inspect_image(data: bytes) -> dict:
+    """실제 이미지 형식, 픽셀 크기와 투명 픽셀의 존재 여부를 확인한다."""
+    try:
+        with Image.open(BytesIO(data)) as image:
+            image.load()
+            has_alpha = "A" in image.getbands() or "transparency" in image.info
+            return {
+                "width": image.width,
+                "height": image.height,
+                "format": image.format,
+                "mime_type": Image.MIME.get(image.format, "application/octet-stream"),
+                "has_transparency": has_alpha and image.convert("RGBA").getchannel("A").getextrema()[0] < 255,
+            }
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise HTTPException(status_code=400, detail=tr("이미지 파일을 읽을 수 없습니다.", "Cannot read this image file.")) from exc
 
 
 # OpenAI GPT Image 2.6 해상도/비율 매핑 테이블 (가로/세로 16의 배수, 1:3~3:1, 최대 3840x2160)
@@ -1203,7 +1247,7 @@ def save_output_image(image_bytes: bytes, mime_type: str) -> str:
     """
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     extension = mimetypes.guess_extension(mime_type) or ".png"
-    output_filename = f"output_{timestamp}{extension}"
+    output_filename = f"output_{timestamp}_{uuid.uuid4().hex[:8]}{extension}"
     output_path = OUTPUTS_DIR / output_filename
     output_path.write_bytes(image_bytes)
     logger.info(f"Image saved successfully: {output_filename}")
@@ -1716,6 +1760,7 @@ async def text_to_image(
     session_id: Optional[str] = Form(None),
     quality: str = Form("auto"),
     complexity: str = Form("high"),
+    background: Annotated[Optional[str], Form()] = None,
 ):
     """Text to Image 작업 (Gemini generateContent 및 OpenAI Images API 지원)."""
     try:
@@ -1725,6 +1770,9 @@ async def text_to_image(
         logger.info(f"Text to Image prompt: {prompt}")
 
         continue_session = not is_new and session_id and session_id in image_chat_sessions
+        background = resolve_image_background(
+            model, background, image_chat_sessions.get(session_id) if continue_session else None,
+        )
         if is_openai_image_model(model):
             openai_client = get_openai_client()
             edit_images: Optional[list[tuple[bytes, str]]] = None
@@ -1772,6 +1820,7 @@ async def text_to_image(
                 "message": tr("이미지가 생성되었습니다.", "Image generated."),
                 "output_file": output_file,
                 "session_id": current_session_id,
+                "image_info": await asyncio.to_thread(inspect_image, image_bytes),
             })
 
         history: Optional[list[types.Content]] = None
@@ -1799,6 +1848,7 @@ async def text_to_image(
                 history=history,
                 aspect_ratio=aspect_ratio,
                 resolution=resolution,
+                background=background,
             )
 
         # 세션 ID 결정 (이어가기면 기존 유지, 아니면 신규 발급)
@@ -1812,6 +1862,7 @@ async def text_to_image(
             "history": history,
             "model": model,
             "aspect_ratio": aspect_ratio,
+            "background": background,
         }
 
         if image_bytes:
@@ -1821,6 +1872,7 @@ async def text_to_image(
                 "message": tr("이미지가 생성되었습니다.", "Image generated."),
                 "output_file": output_file,
                 "session_id": current_session_id,
+                "image_info": await asyncio.to_thread(inspect_image, image_bytes),
             }
             if text_response:
                 response_data["llm_response"] = text_response
@@ -1862,6 +1914,7 @@ async def image_to_image(
     session_id: Optional[str] = Form(None),
     quality: str = Form("auto"),
     complexity: str = Form("high"),
+    background: Annotated[Optional[str], Form()] = None,
 ):
     """Image to Image 작업 (Gemini generateContent 및 OpenAI Images API 지원)."""
     try:
@@ -1871,6 +1924,9 @@ async def image_to_image(
         logger.info(f"Image to Image prompt: {prompt}")
 
         continue_session = not is_new and session_id and session_id in image_chat_sessions
+        background = resolve_image_background(
+            model, background, image_chat_sessions.get(session_id) if continue_session else None,
+        )
         if is_openai_image_model(model):
             openai_client = get_openai_client()
             edit_images: list[tuple[bytes, str]] = []
@@ -1923,6 +1979,7 @@ async def image_to_image(
                 "message": tr("이미지가 생성되었습니다.", "Image generated."),
                 "output_file": output_file,
                 "session_id": current_session_id,
+                "image_info": await asyncio.to_thread(inspect_image, image_bytes),
             })
 
         history: Optional[list[types.Content]] = None
@@ -1967,6 +2024,7 @@ async def image_to_image(
                 input_images=input_images,
                 aspect_ratio=aspect_ratio,
                 resolution=resolution,
+                background=background,
             )
 
         current_session_id = session_id if continue_session else str(uuid.uuid4())
@@ -1979,6 +2037,7 @@ async def image_to_image(
             "history": history,
             "model": model,
             "aspect_ratio": aspect_ratio,
+            "background": background,
         }
 
         if image_bytes:
@@ -1988,6 +2047,7 @@ async def image_to_image(
                 "message": tr("이미지가 생성되었습니다.", "Image generated."),
                 "output_file": output_file,
                 "session_id": current_session_id,
+                "image_info": await asyncio.to_thread(inspect_image, image_bytes),
             }
             if text_response:
                 response_data["llm_response"] = text_response
@@ -2018,6 +2078,16 @@ async def image_to_image(
             else get_genai_error_detail(e)
         )
         raise HTTPException(status_code=status_code, detail=detail)
+
+@app.get("/api/image-info/{filename}")
+async def get_image_info(filename: str):
+    """원본 뷰어에서 필요한 실제 이미지 크기와 투명도를 반환한다."""
+    path = _resolve_output_path(filename)
+    if not path.is_file() or path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
+        raise HTTPException(status_code=404, detail=tr("이미지를 찾을 수 없습니다.", "Image not found."))
+    data = await asyncio.to_thread(path.read_bytes)
+    return await asyncio.to_thread(inspect_image, data)
+
 
 @app.post("/api/text-to-video")
 async def text_to_video(

@@ -179,6 +179,7 @@ To register it as a Windows service, NSSM (Non-Sucking Service Manager) is recom
 ### Tasks
 - `POST /api/text-to-image` - Generate an image from text
 - `POST /api/image-to-image` - Generate an image from images
+- `GET /api/image-info/{filename}` - Inspect output dimensions / format / actual transparency
 - `POST /api/text-to-video` - Generate a video from text
 - `POST /api/image-to-video` - Generate a video from images
 - `POST /api/text-to-speech` - Generate speech from text
@@ -191,6 +192,12 @@ To register it as a Windows service, NSSM (Non-Sucking Service Manager) is recom
 - Set `STORE=true` in `.env` to send `store=True`. Matching ignores case and surrounding whitespace; all other values or an unset variable use `store=False`. Restart the server after changing `.env`.
 - Follow-up edits resend the full conversation from application memory, including input images and model response `thought_signature` fields. Restarting the server resets editing sessions.
 - Requires `google-genai>=3.8.0,<4.0.0`; `uv.lock` pins version 3.8.0.
+
+### Transparent PNG
+
+- Nano Banana 3 generation / editing offers Auto / Opaque / Transparent PNG backgrounds. The optional `background` form field accepts `AUTO` / `OPAQUE` / `TRANSPARENT`, defaulting to `AUTO`. Omitting it during a same-model edit inherits the previous background setting.
+- Opaque / transparent settings use `v1beta` and `image_config.background`. Transparent output uses the API's default PNG format; originals and thumbnails preserve the alpha channel.
+- Checkerboards in results / gallery and the viewer's checkerboard / white / black backgrounds affect preview only. Dimensions and transparency are inspected from actual image pixels; downloads retain the original file.
 
 ### Speech Request
 
