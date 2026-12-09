@@ -179,6 +179,9 @@ To register it as a Windows service, NSSM (Non-Sucking Service Manager) is recom
 ### Tasks
 - `POST /api/text-to-image` - Generate an image from text
 - `POST /api/image-to-image` - Generate an image from images
+- `POST /api/image-upscale/inspect` - Inspect an upscale input and check 8K eligibility
+- `POST /api/image-jobs/upscale` - Start single-image upscaling (`files`, `resolution`)
+- `GET /api/image-jobs/{job_id}` - Retrieve upscale status / result
 - `GET /api/image-info/{filename}` - Inspect output dimensions / format / actual transparency
 - `POST /api/text-to-video` - Generate a video from text
 - `POST /api/image-to-video` - Generate a video from images
@@ -193,11 +196,15 @@ To register it as a Windows service, NSSM (Non-Sucking Service Manager) is recom
 - Follow-up edits resend the full conversation from application memory, including input images and model response `thought_signature` fields. Restarting the server resets editing sessions.
 - Requires `google-genai>=3.8.0,<4.0.0`; `uv.lock` pins version 3.8.0.
 
-### Transparent PNG
+### Transparent PNG / Upscaling
 
 - Nano Banana 3 generation / editing offers Auto / Opaque / Transparent PNG backgrounds. The optional `background` form field accepts `AUTO` / `OPAQUE` / `TRANSPARENT`, defaulting to `AUTO`. Omitting it during a same-model edit inherits the previous background setting.
 - Opaque / transparent settings use `v1beta` and `image_config.background`. Transparent output uses the API's default PNG format; originals and thumbnails preserve the alpha channel.
 - Checkerboards in results / gallery and the viewer's checkerboard / white / black backgrounds affect preview only. Dimensions and transparency are inspected from actual image pixels; downloads retain the original file.
+- Select Image Upscale or use the Upscale action in a result / gallery viewer. Upload one PNG / JPEG / WebP and choose 2K / 4K / 8K. Requests use Nano Banana 3, `v1beta`, and `task="UPSCALE"`, with no text prompt or aspect ratio.
+- 8K requires more than 2,048 patches of 32x32 pixels or a long side of at least 4,096px. Smaller inputs must be upscaled to 2K first. Input dimensions, aspect ratio, and 8K eligibility are also validated by the server.
+- Actual dimensions depend on the input: a 512x512 image requested at 4K outputs 2048x2048. The cost estimate is an upper bound including 1,120 input tokens and the requested output tier; actual billing follows the decoded output tier.
+- Upscaling returns a job ID and polls status. The UI shows elapsed time, original / output dimensions, comparison switching, and 100% viewing. Transparent inputs require PNG output with transparent pixels preserved. The same `STORE` setting applies; in-memory job status is cleared on server restart.
 
 ### Speech Request
 

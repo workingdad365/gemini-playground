@@ -87,6 +87,7 @@ let lastImageSessionId = null; // 마지막 이미지 생성 세션 ID (Multi-tu
 let lastImageSessionProvider = null; // 마지막 이미지 세션 제공자 ('gemini' 또는 'openai')
 let isSettingsVisible = false;
 let lastOperationType = null;
+let isGenerating = false;
 
 // 모델 설정 (서버에서 로드)
 let modelConfig = {
@@ -241,6 +242,19 @@ function updateEstimatedCost() {
     pricingSummary.style.display = 'block';
     pricingSourceLink.href = pricing.source_url;
 
+    if (operation === 'image-upscale') {
+        const model = modelConfig.nano_banana_3_model;
+        const price = pricing.image_output[model]?.[upscaleResolution.value];
+        const inputCost = pricing.image_upscale?.input_per_image ?? 0.00168;
+        pricingValue.textContent = price === undefined
+            ? t('pricing.na') : t('upscale.cost', {price: formatUsd(price + inputCost)});
+        pricingDetail.textContent = t('upscale.costHelp', {
+            date: pricing.image_updated_at?.[model] || pricing.updated_at
+        });
+        pricingSourceLink.href = 'https://aistudio.google.com/docs/image-generation?generate-content=true#direct-upsampling-rules';
+        return;
+    }
+
     if (operation === 'text-to-image' || operation === 'image-to-image') {
         if (isOpenAIImageModel(imageModel.value)) {
             const openaiPricing = pricing.openai_image;
@@ -349,7 +363,7 @@ function updateSessionUI() {
     } else {
         // 세션이 없으면 숨김
         newSessionBtn.classList.add('d-none');
-        setI18n(executeBtnLabel, 'btn.run');
+        setI18n(executeBtnLabel, operation === 'image-upscale' ? 'upscale.run' : 'btn.run');
     }
 }
 
@@ -382,6 +396,7 @@ if (toggleSettingsBtn) {
 // 이미지/비디오 미리보기 업데이트 함수
 function updateImagePreview() {
     imagePreviewContainer.innerHTML = '';
+    inspectSelectedUpscaleImage();
     
     if (selectedFiles.length === 0) {
         selectedFileName.textContent = '';
@@ -399,6 +414,7 @@ function updateImagePreview() {
     selectedFiles.forEach((file, index) => {
         const reader = new FileReader();
         reader.onload = (e) => {
+            if (selectedFiles[index] !== file || operationType.value !== operation) return;
             const previewItem = document.createElement('div');
             previewItem.className = 'image-preview-item';
             
@@ -429,6 +445,7 @@ function updateImagePreview() {
 
 // 파일 제거 함수
 function removeFile(index) {
+    if (imageToolsBusy) return;
     selectedFiles.splice(index, 1);
     updateImagePreview();
     log(t('log.fileRemoved', {n: selectedFiles.length}));
@@ -436,6 +453,7 @@ function removeFile(index) {
 
 // 파일 추가 함수
 function addFiles(files) {
+    if (imageToolsBusy) return;
     const newFiles = Array.from(files);
     
     if (selectedFiles.length + newFiles.length > MAX_FILES) {
@@ -460,6 +478,9 @@ function updateMaxFiles() {
         log(t('log.maxFilesChanged', {n: MAX_FILES}));
     } else if (operation === 'image-to-video') {
         MAX_FILES = 6;
+        setI18n(fileInputCardTitle, 'file.title', {n: MAX_FILES});
+    } else if (operation === 'image-upscale') {
+        MAX_FILES = 1;
         setI18n(fileInputCardTitle, 'file.title', {n: MAX_FILES});
     }
 }
@@ -596,6 +617,7 @@ function updateUIForOperation() {
     
     // 파일 입력 초기화
     selectedFiles = [];
+    fileInput.value = '';
     selectedFileName.textContent = '';
     imagePreviewContainer.innerHTML = '';
     fileInputHint.textContent = '';
@@ -609,7 +631,7 @@ function updateUIForOperation() {
     lastOmniCumulativeDuration = 10;
     
     // 파일 입력 표시 여부
-    if (operation === 'image-to-image' || operation === 'image-to-video') {
+    if (operation === 'image-to-image' || operation === 'image-to-video' || operation === 'image-upscale') {
         fileInputCard.style.display = 'block';
         if (operation === 'image-to-image') {
             updateMaxFiles();
@@ -617,8 +639,8 @@ function updateUIForOperation() {
             updateMaxFiles();
         }
         setI18n(dropZoneText, 'file.drop');
-        fileInput.accept = 'image/*';
-        fileInput.multiple = true;
+        fileInput.accept = operation === 'image-upscale' ? 'image/png,image/jpeg,image/webp' : 'image/*';
+        fileInput.multiple = operation !== 'image-upscale';
     } else {
         fileInputCard.style.display = 'none';
     }
@@ -642,6 +664,9 @@ function updateUIForOperation() {
     
     // 세션 UI 업데이트
     updateSessionUI();
+    inspectSelectedUpscaleImage();
+    if (operation === 'image-upscale' && !isSettingsVisible) toggleSettingsVisibility();
+    if (operation !== 'image-upscale') executeBtn.disabled = isGenerating;
     updateEstimatedCost();
 }
 
@@ -680,6 +705,7 @@ imageResolution.addEventListener('change', () => {
 fileInput.addEventListener('change', (e) => {
     if (e.target.files.length > 0) {
         addFiles(e.target.files);
+        fileInput.value = '';
     }
 });
 
@@ -716,6 +742,7 @@ dropZone.addEventListener('drop', (e) => {
 
 // 공통 실행 함수
 async function executeOperation(isNew = false) {
+    if (isGenerating) return;
     const operation = operationType.value;
     const prompt = promptText.value.trim();
     let speechRequest;
@@ -730,7 +757,7 @@ async function executeOperation(isNew = false) {
     }
     
     // 유효성 검사
-    if (operation !== 'text-to-speech' && !prompt) {
+    if (operation !== 'text-to-speech' && operation !== 'image-upscale' && !prompt) {
         alert(t('alert.enterPrompt'));
         return;
     }
@@ -746,12 +773,18 @@ async function executeOperation(isNew = false) {
         alert(t('alert.selectFile'));
         return;
     }
+    if (operation === 'image-upscale' && (!upscaleInput || upscaleInput.file !== selectedFiles[0])) {
+        alert(t('upscale.selectOne'));
+        return;
+    }
     
     // UI 상태 변경
+    isGenerating = true;
     executeBtn.disabled = true;
     newSessionBtn.disabled = true;
     progressAlert.classList.remove('d-none');
     resultCard.classList.add('d-none');
+    if (operation === 'image-upscale') setUpscaleBusy(true);
     
     const modeText = isNew ? t('btn.run') : (lastImageSessionId ? t('btn.edit') : t('btn.run'));
     log(t('log.taskStart', {op: operation, mode: modeText}));
@@ -766,6 +799,9 @@ async function executeOperation(isNew = false) {
                 break;
             case 'image-to-image':
                 result = await executeImageToImage(prompt, selectedFiles, imageModel.value, imageResolution.value, isNew);
+                break;
+            case 'image-upscale':
+                result = await executeImageUpscale();
                 break;
             case 'text-to-video':
                 result = await executeTextToVideo(prompt, videoModel.value, videoResolution.value, videoAspectRatio.value);
@@ -812,9 +848,12 @@ async function executeOperation(isNew = false) {
         // 팝업은 간단하게
         alert(t('alert.taskFailed'));
     } finally {
+        isGenerating = false;
         executeBtn.disabled = false;
         newSessionBtn.disabled = false;
         progressAlert.classList.add('d-none');
+        if (operation === 'image-upscale') setUpscaleBusy(false);
+        else if (operationType.value === 'image-upscale') updateUpscaleAvailability();
     }
 }
 
@@ -1084,6 +1123,7 @@ async function executeTextToSpeech(request) {
 
 // 결과 표시
 function displayResult(result, operation) {
+    releaseResultOriginal();
     resultCard.classList.remove('d-none');
     if (operation === 'text-to-speech') {
         const audio = document.createElement('audio');
@@ -1212,6 +1252,7 @@ function displayResult(result, operation) {
 
 // 비디오 확장 처리 함수
 async function handleVideoExtension() {
+    if (isGenerating) return;
     const extendPrompt = document.getElementById('extendPrompt').value.trim();
     
     if (!extendPrompt) {
@@ -1227,6 +1268,7 @@ async function handleVideoExtension() {
     }
     
     // UI 상태 변경
+    isGenerating = true;
     executeBtn.disabled = true;
     document.getElementById('extendVideoBtn').disabled = true;
     progressAlert.classList.remove('d-none');
@@ -1257,12 +1299,14 @@ async function handleVideoExtension() {
         }
         alert(t('alert.extendFailed'));
     } finally {
+        isGenerating = false;
         executeBtn.disabled = false;
         const extendVideoBtn = document.getElementById('extendVideoBtn');
         if (extendVideoBtn) {
             extendVideoBtn.disabled = false;
         }
         progressAlert.classList.add('d-none');
+        if (operationType.value === 'image-upscale') updateUpscaleAvailability();
     }
 }
 
@@ -1515,7 +1559,7 @@ function openImageViewer(img) {
 // 편집: 지정한 작업 모드로 전환하고 원본을 base 이미지로 로드
 // targetOperation: 'image-to-image'(이미지 편집) 또는 'image-to-video'(비디오 편집)
 async function editViewerImage(targetOperation) {
-    if (!currentViewerImage) {
+    if (!currentViewerImage || imageToolsBusy) {
         return;
     }
     const { original_url, filename } = currentViewerImage;

@@ -85,6 +85,7 @@
                         <select class="form-select form-select-sm" id="operationType" style="width: auto; min-width: 160px;">
                             <option value="text-to-image">Text to Image</option>
                             <option value="image-to-image">Image to Image</option>
+                            <option value="image-upscale" data-i18n="upscale.title">Image Upscale</option>
                             <option value="text-to-video">Text to Video</option>
                             <option value="image-to-video">Image to Video</option>
                             <option value="text-to-speech">Text to Speech</option>
@@ -112,6 +113,7 @@
                             <p class="mt-2 mb-0 text-muted small" id="selectedFileName"></p>
                         </div>
                         <div class="image-preview-container" id="imagePreviewContainer"></div>
+                        <p id="upscaleInputInfo" class="small mt-3 mb-0" role="status" hidden></p>
                     </div>
                 </div>
 
@@ -154,6 +156,18 @@
                             </div>
                             <p class="form-text mb-0" data-i18n="image.backgroundHelp">Transparent output is saved as PNG. Describe the subject without a solid background.</p>
                         </fieldset>
+
+                        <div id="upscaleSettings" hidden>
+                            <p class="small text-muted" data-i18n="upscale.help">Nano Banana 3 / One image at a time. Preserves the original composition and aspect ratio.</p>
+                            <label for="upscaleResolution" class="form-label fw-bold" data-i18n="upscale.resolution">Target resolution</label>
+                            <select id="upscaleResolution" class="form-select" aria-describedby="upscaleSizeHint upscale8kHint">
+                                <option value="2K" selected>2K</option>
+                                <option value="4K">4K</option>
+                                <option value="8K" disabled>8K</option>
+                            </select>
+                            <p id="upscaleSizeHint" class="form-text mb-1" data-i18n="upscale.sizeHelp">Actual output size depends on the input. For example, 512 x 512 at 4K produces 2048 x 2048.</p>
+                            <p id="upscale8kHint" class="form-text mb-4" data-i18n="upscale.needsInput">Select an image to check 8K availability.</p>
+                        </div>
 
                         <!-- 이미지 해상도 -->
                         <div class="mb-4" id="imageResolutionGroup" style="display: none;">
@@ -297,7 +311,7 @@
                 </div>
 
                 <!-- 프롬프트 입력 -->
-                <div class="card mb-3 shadow border-0">
+                <div class="card mb-3 shadow border-0" id="promptCard">
                     <div class="card-header card-header-custom d-flex justify-content-between align-items-center">
                         <h5 class="mb-0 text-nowrap"><i class="bi bi-chat-left-text me-2"></i> <span id="promptTitle" data-i18n="prompt.title">Prompt</span></h5>
                         <div id="promptActions">
@@ -402,6 +416,9 @@
                     </button>
                     <button type="button" class="btn btn-outline-secondary" id="viewerEditVideoBtn">
                         <i class="bi bi-film me-1"></i> <span data-i18n="viewer.editVideo">Edit as Video</span>
+                    </button>
+                    <button type="button" class="btn btn-outline-secondary" id="viewerUpscaleBtn">
+                        <i class="bi bi-arrows-angle-expand me-1"></i> <span data-i18n="upscale.action">Upscale</span>
                     </button>
                     <button type="button" class="btn btn-outline-danger" id="viewerDeleteBtn">
                         <i class="bi bi-trash me-1"></i> <span data-i18n="viewer.delete">Delete</span>

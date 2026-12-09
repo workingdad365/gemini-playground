@@ -455,50 +455,52 @@ video_objects_cache = {}
 # 리버스 프록시의 요청 타임아웃을 피하기 위해 생성 요청과 결과 조회를 분리한다.
 video_jobs = {}
 video_job_tasks = set()
+image_jobs = {}
+image_job_tasks = set()
 
 
-async def run_video_job(job_id: str, operation) -> None:
-    """비디오 작업 코루틴을 실행하고 조회 가능한 상태로 결과를 저장한다.
-
-    Args:
-        job_id: 클라이언트에 반환된 비디오 작업 UUID.
-        operation: 기존 비디오 생성 또는 확장 엔드포인트의 코루틴.
-    """
-    video_jobs[job_id] = {"status": "running", "created_at": time.time()}
+async def run_generation_job(job_id: str, operation, jobs: dict) -> None:
+    """미디어 작업을 실행하고 조회 가능한 상태로 결과를 저장한다."""
+    jobs[job_id] = {"status": "running", "created_at": time.time()}
     try:
         response = await operation
-        result = json.loads(response.body.decode("utf-8"))
-        video_jobs[job_id] = {
+        result = json.loads(response.body.decode("utf-8")) if isinstance(response, JSONResponse) else response
+        jobs[job_id] = {
             "status": "success",
             "result": result,
-            "created_at": video_jobs[job_id]["created_at"],
+            "created_at": jobs[job_id]["created_at"],
             "completed_at": time.time(),
         }
     except HTTPException as exc:
-        video_jobs[job_id] = {
+        jobs[job_id] = {
             "status": "error",
             "detail": exc.detail,
-            "created_at": video_jobs[job_id]["created_at"],
+            "created_at": jobs[job_id]["created_at"],
             "completed_at": time.time(),
         }
     except Exception as exc:
-        logger.exception("Video background job failed: %s", job_id)
-        video_jobs[job_id] = {
+        logger.exception("Media background job failed: %s", job_id)
+        jobs[job_id] = {
             "status": "error",
             "detail": str(exc),
-            "created_at": video_jobs[job_id]["created_at"],
+            "created_at": jobs[job_id]["created_at"],
             "completed_at": time.time(),
         }
 
 
-def start_video_job(operation) -> str:
-    """비디오 작업을 이벤트 루프에 등록하고 작업 UUID를 반환한다."""
+def start_generation_job(operation, jobs: dict, tasks: set) -> str:
+    """미디어 작업을 이벤트 루프에 등록하고 작업 UUID를 반환한다."""
     job_id = str(uuid.uuid4())
-    video_jobs[job_id] = {"status": "queued", "created_at": time.time()}
-    task = asyncio.create_task(run_video_job(job_id, operation))
-    video_job_tasks.add(task)
-    task.add_done_callback(video_job_tasks.discard)
+    jobs[job_id] = {"status": "queued", "created_at": time.time()}
+    task = asyncio.create_task(run_generation_job(job_id, operation, jobs))
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
     return job_id
+
+
+def start_video_job(operation) -> str:
+    """비디오 작업을 전용 저장소에 등록한다."""
+    return start_generation_job(operation, video_jobs, video_job_tasks)
 
 # 이미지 채팅 세션 저장소 (메모리)
 # Gemini 세션은 입력과 모델 응답을 thought_signature까지 보존하여 다음 요청에 전달한다.
@@ -934,6 +936,69 @@ def inspect_image(data: bytes) -> dict:
             }
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
         raise HTTPException(status_code=400, detail=tr("이미지 파일을 읽을 수 없습니다.", "Cannot read this image file.")) from exc
+
+
+def validate_upscale_input(info: dict, resolution: Optional[str] = None) -> dict:
+    """업스케일 입력 크기와 8K 최소 입력 조건을 검증한다."""
+    width, height = info["width"], info["height"]
+    if info["format"] not in {"PNG", "JPEG", "WEBP"}:
+        raise HTTPException(status_code=400, detail=tr("PNG / JPEG / WebP 이미지를 선택하세요.", "Choose a PNG / JPEG / WebP image."))
+    if not (
+        16 <= width <= 16384 and 16 <= height <= 16384
+        and width * height <= 8192 * 8192 and 1 / 8 <= width / height <= 8
+    ):
+        raise HTTPException(status_code=400, detail=tr(
+            "각 변은 16~16384px, 전체 크기는 최대 67.1MP, 비율은 1:8~8:1이어야 합니다.",
+            "Each side must be 16-16384px, at most 67.1MP total, with an aspect ratio from 1:8 to 8:1.",
+        ))
+    patches = ((width + 31) // 32) * ((height + 31) // 32)
+    can_upscale_8k = patches > 2048 or max(width, height) >= 4096
+    if resolution not in {None, "2K", "4K", "8K"}:
+        raise HTTPException(status_code=400, detail=tr("업스케일 해상도는 2K / 4K / 8K입니다.", "Upscale resolution must be 2K / 4K / 8K."))
+    if resolution == "8K" and not can_upscale_8k:
+        raise HTTPException(status_code=400, detail=tr("8K에는 2K급 입력이 필요합니다. 먼저 2K로 업스케일하세요.", "8K requires a 2K-tier input. Upscale to 2K first."))
+    return {**info, "can_upscale_8k": can_upscale_8k}
+
+
+def upscale_image_sync(data: bytes, info: dict, resolution: str) -> dict:
+    """이미지 전용 UPSCALE 요청을 실행하고 원본 알파를 보존한 결과를 저장한다."""
+    image_config = types.ImageConfig(task="UPSCALE", image_size=resolution)
+    if info["has_transparency"]:
+        image_config.background = "TRANSPARENT"
+    store = os.getenv("STORE", "false").strip().lower() == "true"
+    logger.info("Calling UPSCALE generateContent with resolution=%s, store=%s...", resolution, store)
+    with get_genai_client() as client:
+        response = client.models.generate_content(
+            model=NANO_BANANA_3_MODEL,
+            contents=[types.Content(role="user", parts=[
+                types.Part.from_bytes(data=data, mime_type=info["mime_type"]),
+            ])],
+            config=types.GenerateContentConfig(
+                store=store,
+                response_modalities=["IMAGE"],
+                image_config=image_config,
+                http_options=types.HttpOptions(
+                    api_version="v1beta", timeout=15 * 60 * 1000,
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                ),
+            ),
+        )
+    _, image_bytes, mime_type, _ = parse_image_response(response)
+    if not image_bytes:
+        raise RuntimeError(tr("업스케일 응답에 이미지가 없습니다.", "Upscale response contains no image."))
+    output_info = inspect_image(image_bytes)
+    if info["has_transparency"] and (
+        output_info["format"] != "PNG" or not output_info["has_transparency"]
+    ):
+        raise RuntimeError(tr("업스케일 결과에서 투명도가 보존되지 않았습니다.", "Transparency was not preserved in the upscaled image."))
+    return {
+        "status": "success",
+        "output_file": save_output_image(image_bytes, output_info["mime_type"]),
+        "model": NANO_BANANA_3_MODEL,
+        "resolution": resolution,
+        "input_info": info,
+        "image_info": output_info,
+    }
 
 
 # OpenAI GPT Image 2.6 해상도/비율 매핑 테이블 (가로/세로 16의 배수, 1:3~3:1, 최대 3840x2160)
@@ -1594,6 +1659,7 @@ async def get_config():
         "pricing": {
             "image_output": IMAGE_OUTPUT_PRICES,
             "image_updated_at": {NANO_BANANA_3_MODEL: "2026-12-09"},
+            "image_upscale": {"input_per_image": 1120 * 1.50 / 1_000_000},
             "openai_image": {
                 "models": list(OPENAI_IMAGE_MODELS),
                 "text_input_per_million_tokens": OPENAI_IMAGE_TEXT_INPUT_PRICE_PER_MILLION_TOKENS,
@@ -2087,6 +2153,45 @@ async def get_image_info(filename: str):
         raise HTTPException(status_code=404, detail=tr("이미지를 찾을 수 없습니다.", "Image not found."))
     data = await asyncio.to_thread(path.read_bytes)
     return await asyncio.to_thread(inspect_image, data)
+
+
+async def read_upscale_input(files: list[UploadFile], resolution: Optional[str] = None) -> tuple[bytes, dict]:
+    """단일 업로드를 읽고 API 호출 전에 크기와 해상도를 검증한다."""
+    if len(files) != 1:
+        raise HTTPException(status_code=400, detail=tr("이미지를 한 장만 선택하세요.", "Choose exactly one image."))
+    data = await files[0].read()
+    info = await asyncio.to_thread(inspect_image, data)
+    return data, validate_upscale_input(info, resolution)
+
+
+@app.post("/api/image-upscale/inspect")
+async def inspect_upscale_input(files: list[UploadFile] = File(...)):
+    """업스케일 입력 정보와 8K 선택 가능 여부를 반환한다."""
+    _, info = await read_upscale_input(files)
+    return info
+
+
+@app.post("/api/image-jobs/upscale", status_code=202)
+async def start_image_upscale_job(
+    files: list[UploadFile] = File(...),
+    resolution: str = Form("2K"),
+):
+    """검증된 이미지 바이트를 독립적인 업스케일 작업으로 등록한다."""
+    data, info = await read_upscale_input(files, resolution)
+    job_id = start_generation_job(
+        asyncio.to_thread(upscale_image_sync, data, info, resolution),
+        image_jobs, image_job_tasks,
+    )
+    return JSONResponse({"status": "queued", "job_id": job_id}, status_code=202)
+
+
+@app.get("/api/image-jobs/{job_id}")
+async def get_image_job(job_id: str):
+    """백그라운드 업스케일 작업의 상태 또는 최종 결과를 반환한다."""
+    job = image_jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=tr("이미지 작업을 찾을 수 없습니다.", "Image job not found."))
+    return JSONResponse(job, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/text-to-video")
