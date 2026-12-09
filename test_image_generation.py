@@ -46,7 +46,7 @@ class ImageGenerationTests(unittest.TestCase):
         )
 
     def test_all_image_models_disable_storage_and_preserve_inputs(self):
-        for model in (app.NANO_BANANA_21_MODEL, app.STANDARD_MODEL, app.LITE_MODEL, app.ADVANCED_MODEL):
+        for model in (app.NANO_BANANA_3_MODEL, app.NANO_BANANA_21_MODEL, app.STANDARD_MODEL, app.LITE_MODEL, app.ADVANCED_MODEL):
             with self.subTest(model=model):
                 result = app.generate_image_via_content(
                     self.client, model, "test",
@@ -136,11 +136,19 @@ class ImageGenerationTests(unittest.TestCase):
         self.assertEqual(result[0][-1].parts[0].text, "text only")
 
     def test_installed_sdk_uses_store_environment_and_replays_signatures(self):
-        for value, expected_store in (
-            (None, False), ("false", False), ("true", True),
-            (" TRUE ", True), ("", False), ("invalid", False),
+        for model, resolution, api_version, value, expected_store in (
+            (app.NANO_BANANA_3_MODEL, "2K", "v1", None, False),
+            (app.NANO_BANANA_3_MODEL, "2K", "v1", "false", False),
+            (app.NANO_BANANA_3_MODEL, "2K", "v1", "true", True),
+            (app.NANO_BANANA_3_MODEL, "2K", "v1", " TRUE ", True),
+            (app.NANO_BANANA_3_MODEL, "2K", "v1", "", False),
+            (app.NANO_BANANA_3_MODEL, "2K", "v1", "invalid", False),
+            (app.NANO_BANANA_3_MODEL, "8K", "v1beta", None, False),
+            (app.NANO_BANANA_3_MODEL, "8K", "v1beta", "true", True),
+            (app.NANO_BANANA_21_MODEL, "4K", "v1", None, False),
+            (app.NANO_BANANA_21_MODEL, "4K", "v1", "true", True),
         ):
-            with self.subTest(store=value):
+            with self.subTest(model=model, resolution=resolution, store=value):
                 if value is None:
                     app.os.environ.pop("STORE", None)
                 else:
@@ -149,13 +157,13 @@ class ImageGenerationTests(unittest.TestCase):
 
                 def send(request, **_kwargs):
                     self.assertEqual(request.method, "POST")
-                    self.assertTrue(request.url.path.endswith(f"/models/{app.NANO_BANANA_21_MODEL}:generateContent"))
+                    self.assertEqual(request.url.path, f"/{api_version}/models/{model}:generateContent")
                     body = json.loads(request.content)
                     requests.append(body)
                     self.assertIs(body["store"], expected_store)
                     self.assertNotIn("store", body["generationConfig"])
                     self.assertNotIn("previous_interaction_id", body)
-                    self.assertEqual(body["generationConfig"]["imageConfig"], {"aspectRatio": "16:9", "imageSize": "4K"})
+                    self.assertEqual(body["generationConfig"]["imageConfig"], {"aspectRatio": "16:9", "imageSize": resolution})
                     self.assertEqual(request.extensions["timeout"]["read"], 900)
                     return httpx.Response(
                         200, json=self.response.model_dump(mode="json", by_alias=True, exclude_none=True),
@@ -165,12 +173,12 @@ class ImageGenerationTests(unittest.TestCase):
                 with patch.object(httpx.Client, "send", side_effect=send) as transport:
                     with genai.Client(api_key="test-only") as client:
                         first = app.generate_image_via_content(
-                            client, app.NANO_BANANA_21_MODEL, "test",
-                            input_images=[(b"original", "image/png")], aspect_ratio="16:9", resolution="4K",
+                            client, model, "test",
+                            input_images=[(b"original", "image/png")], aspect_ratio="16:9", resolution=resolution,
                         )
                         second = app.generate_image_via_content(
-                            client, app.NANO_BANANA_21_MODEL, "edit", history=first[0],
-                            input_images=[(b"extra", "image/jpeg")], aspect_ratio="16:9", resolution="4K",
+                            client, model, "edit", history=first[0],
+                            input_images=[(b"extra", "image/jpeg")], aspect_ratio="16:9", resolution=resolution,
                         )
                 self.assertEqual(transport.call_count, 2)
                 self.assertEqual(second[1:], (b"image", "image/png", "done"))
@@ -209,14 +217,21 @@ class ImageEndpointTests(unittest.IsolatedAsyncioTestCase):
             transport=httpx.ASGITransport(app=app.app), base_url="http://test",
         ) as client:
             config = (await client.get("/api/config")).json()
-            self.assertEqual(config["image_default_model"], "gemini-nano-banana-2.1")
+            self.assertEqual(config["image_default_model"], "gemini-nano-banana-3")
+            self.assertEqual(config["nano_banana_3_model"], "gemini-nano-banana-3")
+            self.assertEqual(config["nano_banana_3_model_alias"], "Nano Banana 3")
+            self.assertEqual(config["nano_banana_21_model"], "gemini-nano-banana-2.1")
+            self.assertEqual(config["nano_banana_21_model_alias"], "Nano Banana 2.1")
+            self.assertEqual(config["pricing"]["image_output"][app.NANO_BANANA_3_MODEL], {
+                "1K": 0.0336, "2K": 0.0504, "4K": 0.1134, "8K": 0.3402,
+            })
             for endpoint in ("text-to-image", "image-to-image"):
                 with self.subTest(endpoint=endpoint):
                     files = {"files": ("test.png", b"input", "image/png")} if endpoint == "image-to-image" else None
                     response = await client.post(f"/api/{endpoint}", data={"prompt": "test"}, files=files)
                     self.assertEqual(response.status_code, 200, response.text)
                     body = self.client.models.generate_content.call_args.kwargs
-                    self.assertEqual(body["model"], app.NANO_BANANA_21_MODEL)
+                    self.assertEqual(body["model"], app.NANO_BANANA_3_MODEL)
                     self.assertEqual(body["config"].image_config.image_size, "2K")
                     self.assertIs(body["config"].store, False)
                     session_id = response.json()["session_id"]
@@ -238,8 +253,13 @@ class ImageEndpointTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(response.status_code, 200, response.text)
                         contents = self.client.models.generate_content.call_args.kwargs["contents"]
                         self.assertEqual(contents[-1].parts[0].inline_data.data, b"extra")
+                    legacy = await client.post(f"/api/{endpoint}", data={
+                        "prompt": "use 2.1", "model": app.NANO_BANANA_21_MODEL,
+                    }, files=files)
+                    self.assertEqual(legacy.status_code, 200, legacy.text)
+                    self.assertEqual(self.client.models.generate_content.call_args.kwargs["model"], app.NANO_BANANA_21_MODEL)
         self.client.interactions.create.assert_not_called()
-        self.assertEqual(self.client.__exit__.call_count, 5)
+        self.assertEqual(self.client.__exit__.call_count, 7)
 
     async def test_text_only_then_failed_edit_preserves_session(self):
         self.client.models.generate_content.return_value = completed_content(None, "text only")

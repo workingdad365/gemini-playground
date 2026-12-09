@@ -90,9 +90,11 @@ let lastOperationType = null;
 
 // 모델 설정 (서버에서 로드)
 let modelConfig = {
+    nano_banana_3_model: 'gemini-nano-banana-3',
+    nano_banana_3_model_alias: 'Nano Banana 3',
     nano_banana_21_model: 'gemini-nano-banana-2.1',
     nano_banana_21_model_alias: 'Nano Banana 2.1',
-    image_default_model: 'gemini-nano-banana-2.1',
+    image_default_model: 'gemini-nano-banana-3',
     standard_model: 'gemini-3.1-flash-image',
     lite_model: 'gemini-3.1-flash-lite-image',
     pro_model: 'gemini-3-pro-image',
@@ -118,10 +120,14 @@ let modelConfig = {
     },
     pricing: {
         image_output: {
+            'gemini-nano-banana-3': {'1K': 0.0336, '2K': 0.0504, '4K': 0.1134, '8K': 0.3402},
             'gemini-nano-banana-2.1': {'1K': 0.0336, '2K': 0.0504, '4K': 0.1134},
             'gemini-3.1-flash-image': {'0.5K': 0.045, '1K': 0.067, '2K': 0.101, '4K': 0.151},
             'gemini-3.1-flash-lite-image': {'1K': 0.0336},
             'gemini-3-pro-image': {'1K': 0.134, '2K': 0.134, '4K': 0.24}
+        },
+        image_updated_at: {
+            'gemini-nano-banana-3': '2026-12-09'
         },
         openai_image: {
             models: ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare'],
@@ -183,10 +189,11 @@ async function loadModelConfig() {
     } catch (e) {
         log(t('log.configFailed'));
     }
-    // 이미지 모델 옵션 업데이트. Nano Banana 2.1을 기본값으로 사용한다.
+    // 이미지 모델 옵션 업데이트. Nano Banana 3를 기본값으로 사용한다.
     const imageModelSelect = document.getElementById('imageModel');
     imageModelSelect.innerHTML = '';
     [
+        [modelConfig.nano_banana_3_model, modelConfig.nano_banana_3_model_alias],
         [modelConfig.nano_banana_21_model, modelConfig.nano_banana_21_model_alias],
         [modelConfig.standard_model, modelConfig.standard_model_alias],
         [modelConfig.lite_model, modelConfig.lite_model_alias],
@@ -256,7 +263,9 @@ function updateEstimatedCost() {
         }
         const price = pricing.image_output[imageModel.value]?.[imageResolution.value];
         pricingValue.textContent = price === undefined ? t('pricing.na') : t('pricing.perImage', {price: formatUsd(price)});
-        pricingDetail.textContent = t('pricing.imageDetail', {date: pricing.updated_at});
+        pricingDetail.textContent = t('pricing.imageDetail', {
+            date: pricing.image_updated_at?.[imageModel.value] || pricing.updated_at
+        });
         return;
     }
 
@@ -501,17 +510,20 @@ function updateResolutionVisibility() {
     const prevResolution = imageResolution.value;
     imageResolution.innerHTML = '';
     const isAdvanced = (selectedModel === modelConfig.advanced_model);
+    const isNano3 = (selectedModel === modelConfig.nano_banana_3_model);
     const isNano21 = (selectedModel === modelConfig.nano_banana_21_model);
     const isLite = (selectedModel === modelConfig.lite_model);
 
     // Nano Banana 2 Lite는 1K 해상도만 지원, OpenAI GPT Image 2.6은 Auto/1K/2K/4K 지원
     const resolutions = isOpenAI
         ? [{v:'auto',t:'Auto'},{v:'1K',t:'1K'},{v:'2K',t:'2K'},{v:'4K',t:'4K'}]
-        : isLite
-            ? [{v:'1K',t:'1K'}]
-            : (isAdvanced || isNano21)
-                ? [{v:'1K',t:'1K'},{v:'2K',t:'2K'},{v:'4K',t:'4K'}]
-                : [{v:'0.5K',t:'0.5K'},{v:'1K',t:'1K'},{v:'2K',t:'2K'},{v:'4K',t:'4K'}];
+        : isNano3
+            ? [{v:'1K',t:'1K'},{v:'2K',t:'2K'},{v:'4K',t:'4K'},{v:'8K',t:'8K'}]
+            : isLite
+                ? [{v:'1K',t:'1K'}]
+                : (isAdvanced || isNano21)
+                    ? [{v:'1K',t:'1K'},{v:'2K',t:'2K'},{v:'4K',t:'4K'}]
+                    : [{v:'0.5K',t:'0.5K'},{v:'1K',t:'1K'},{v:'2K',t:'2K'},{v:'4K',t:'4K'}];
     const defaultRes = isOpenAI
         ? (operation === 'image-to-image' ? 'auto' : '1K')
         : isLite
@@ -544,6 +556,8 @@ function updateResolutionVisibility() {
     
     const allRatios = isOpenAI
         ? [...baseRatios, {v:'4:5',t:'4:5'}, {v:'5:4',t:'5:4'}, {v:'9:21',t:'9:21'}]
+        : isNano3
+        ? [...baseRatios, ...extraRatios, {v:'4:5',t:'4:5'}, {v:'5:4',t:'5:4'}]
         : isNano21
         ? [...baseRatios, ...extraRatios, {v:'4:5',t:'4:5'}, {v:'5:4',t:'5:4'}, {v:'9:21',t:'9:21'}]
         : isAdvanced

@@ -177,9 +177,11 @@ else:
 os.environ.pop("OPENAI_API_KEY", None)
 
 # 모델 설정 (고정 값)
+NANO_BANANA_3_MODEL = "gemini-nano-banana-3"
+NANO_BANANA_3_MODEL_ALIAS = "Nano Banana 3"
 NANO_BANANA_21_MODEL = "gemini-nano-banana-2.1"
 NANO_BANANA_21_MODEL_ALIAS = "Nano Banana 2.1"
-IMAGE_DEFAULT_MODEL = NANO_BANANA_21_MODEL
+IMAGE_DEFAULT_MODEL = NANO_BANANA_3_MODEL
 STANDARD_MODEL = "gemini-3.1-flash-image"
 LITE_MODEL = "gemini-3.1-flash-lite-image"
 ADVANCED_MODEL = "gemini-3-pro-image"
@@ -211,6 +213,8 @@ VIDEO_RESOLUTIONS = {
 
 # Gemini Developer API 유료 등급 표준 가격 (2026-08-28 기준, Omni 1.2 Flash는 2026-11 기준)
 IMAGE_OUTPUT_PRICES = {
+    # Nano Banana 3 표준 이미지 출력 가격 (2026-12-09 확인)
+    NANO_BANANA_3_MODEL: {"1K": 0.0336, "2K": 0.0504, "4K": 0.1134, "8K": 0.3402},
     # Nano Banana 2.1 표준 이미지 출력 가격 (2026-10-07 기준)
     NANO_BANANA_21_MODEL: {"1K": 0.0336, "2K": 0.0504, "4K": 0.1134},
     STANDARD_MODEL: {"0.5K": 0.045, "1K": 0.067, "2K": 0.101, "4K": 0.151},
@@ -848,6 +852,8 @@ def generate_image_via_content(
             response_modalities=["TEXT", "IMAGE"],
             image_config=types.ImageConfig(**image_config) if image_config else None,
             http_options=types.HttpOptions(
+                # Nano Banana 3의 8K 출력은 v1beta에서 지원한다.
+                api_version="v1beta" if model == NANO_BANANA_3_MODEL and resolution == "8K" else None,
                 timeout=15 * 60 * 1000,
                 # 생성 요청은 중복 생성과 과금을 피하기 위해 자동 재시도하지 않는다.
                 retry_options=types.HttpRetryOptions(attempts=1),
@@ -1510,6 +1516,8 @@ async def health_check():
 async def get_config():
     """프론트엔드에 모델 설정 정보 제공"""
     return JSONResponse({
+        "nano_banana_3_model": NANO_BANANA_3_MODEL,
+        "nano_banana_3_model_alias": NANO_BANANA_3_MODEL_ALIAS,
         "nano_banana_21_model": NANO_BANANA_21_MODEL,
         "nano_banana_21_model_alias": NANO_BANANA_21_MODEL_ALIAS,
         "image_default_model": IMAGE_DEFAULT_MODEL,
@@ -1541,6 +1549,7 @@ async def get_config():
         "tts_voices": TTS_VOICES,
         "pricing": {
             "image_output": IMAGE_OUTPUT_PRICES,
+            "image_updated_at": {NANO_BANANA_3_MODEL: "2026-12-09"},
             "openai_image": {
                 "models": list(OPENAI_IMAGE_MODELS),
                 "text_input_per_million_tokens": OPENAI_IMAGE_TEXT_INPUT_PRICE_PER_MILLION_TOKENS,

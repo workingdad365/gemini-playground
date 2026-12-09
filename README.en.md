@@ -185,6 +185,8 @@ To register it as a Windows service, NSSM (Non-Sucking Service Manager) is recom
 
 ### Image Requests
 
+- The default image model is Nano Banana 3 (`gemini-nano-banana-3`); Nano Banana 2.1 remains available in the model selector.
+- Nano Banana 3 supports 1K / 2K / 4K / 8K output, with this app defaulting to 2K. Requests for 8K use `v1beta`. Nano Banana 2.1 supports 1K / 2K / 4K.
 - Gemini image generation and editing use `generateContent` with `store=False` by default, excluding the requests and responses from AI Studio project logs.
 - Set `STORE=true` in `.env` to send `store=True`. Matching ignores case and surrounding whitespace; all other values or an unset variable use `store=False`. Restart the server after changing `.env`.
 - Follow-up edits resend the full conversation from application memory, including input images and model response `thought_signature` fields. Restarting the server resets editing sessions.
