@@ -681,8 +681,15 @@ def _generate_omni_video_sync(
         (interaction_id, 생성된 MP4 파일 바이트) 튜플.
 
     Raises:
+        HTTPException: 비저장 모드에서 ID 기반 연장을 요청한 경우.
         RuntimeError: API 응답에 다운로드 가능한 동영상이 없는 경우.
     """
+    store = os.getenv("STORE", "false").strip().lower() == "true"
+    if previous_interaction_id and not store:
+        raise HTTPException(
+            status_code=400,
+            detail=tr("비저장 모드에서는 비디오를 연장할 수 없습니다.", "Video extension is unavailable when storage is disabled."),
+        )
     client = genai.Client(
         api_key=gemini_api_key,
         http_options=types.HttpOptions(api_version="v1beta", timeout=OMNI_REQUEST_TIMEOUT_MS),
@@ -701,7 +708,7 @@ def _generate_omni_video_sync(
 
     response_format = {
         "type": "video",
-        "delivery": "uri" if resolution in {"1080p", "4k"} else "inline",
+        "delivery": "uri" if store and resolution in {"1080p", "4k"} else "inline",
         "aspect_ratio": aspect_ratio,
         "resolution": resolution,
         "duration": f"{duration_seconds}s",
@@ -709,17 +716,20 @@ def _generate_omni_video_sync(
     create_kwargs = {
         "model": OMNI_MODEL,
         "input": interaction_input,
-        "background": True,
+        "store": store,
+        "background": store,
+        "stream": False,
         "extra_body": {"response_format": response_format},
     }
     if previous_interaction_id:
         create_kwargs["previous_interaction_id"] = previous_interaction_id
 
+    logger.info("Calling Omni Interactions API with store=%s, background=%s...", store, store)
     interaction = client.interactions.create(**create_kwargs)
     interaction_id = getattr(interaction, "id", None)
     if not interaction_id:
-        raise RuntimeError(tr("Gemini Omni 백그라운드 작업 ID를 받지 못했습니다.", "Did not receive a Gemini Omni background job ID."))
-    logger.info("Gemini Omni background interaction started: %s", interaction_id)
+        raise RuntimeError(tr("Gemini Omni 작업 ID를 받지 못했습니다.", "Did not receive a Gemini Omni interaction ID."))
+    logger.info("Gemini Omni interaction started: %s", interaction_id)
 
     for _ in range(180):
         status = str(getattr(interaction, "status", "")).lower()
@@ -727,6 +737,8 @@ def _generate_omni_video_sync(
             break
         if status in {"failed", "cancelled"}:
             raise RuntimeError(tr(f"Gemini Omni 동영상 생성 작업이 {status} 상태로 종료되었습니다.", f"Gemini Omni video generation job ended with status {status}."))
+        if not store:
+            raise RuntimeError(tr("Gemini Omni 비저장 요청이 완료되지 않은 상태로 반환되었습니다.", "Gemini Omni returned an incomplete response with storage disabled."))
         time.sleep(5)
         # include_input=False로 입력 이미지 base64가 응답에 다시 실려 400이 나는 것을 막는다.
         interaction = call_with_transient_retry(
@@ -736,7 +748,7 @@ def _generate_omni_video_sync(
     else:
         raise RuntimeError(tr("Gemini Omni 동영상 생성 시간이 초과되었습니다.", "Gemini Omni video generation timed out."))
 
-    logger.info("Gemini Omni background interaction completed: %s", interaction_id)
+    logger.info("Gemini Omni interaction completed: %s", interaction_id)
     output_video = interaction.output_video
     if output_video is None:
         raise RuntimeError(tr("Gemini Omni 응답에 동영상 데이터가 없습니다.", "Gemini Omni response contains no video data."))
@@ -784,9 +796,10 @@ async def generate_omni_video(
     output_filename = f"output_{timestamp}.mp4"
     (OUTPUTS_DIR / output_filename).write_bytes(video_bytes)
     video_uuid = str(uuid.uuid4())
-    can_extend = duration_seconds <= OMNI_MAX_EXTENDABLE_INPUT_SECONDS
+    store = os.getenv("STORE", "false").strip().lower() == "true"
+    can_extend = store and duration_seconds <= OMNI_MAX_EXTENDABLE_INPUT_SECONDS
     video_objects_cache[video_uuid] = {
-        "interaction_id": interaction_id,
+        "interaction_id": interaction_id if store else None,
         "model": OMNI_MODEL,
         "edit_count": 0,
         "cumulative_duration_seconds": duration_seconds,

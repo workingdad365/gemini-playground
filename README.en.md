@@ -196,6 +196,14 @@ To register it as a Windows service, NSSM (Non-Sucking Service Manager) is recom
 - Follow-up edits resend the full conversation from application memory, including input images and model response `thought_signature` fields. Restarting the server resets editing sessions.
 - Requires `google-genai>=3.8.0,<4.0.0`; `uv.lock` pins version 3.8.0.
 
+### Video Requests
+
+- Text to Video / Image to Video use the same `STORE` setting, defaulting to `false`, through the `v1beta` Interactions API.
+- With storage disabled, requests send `store=False`, `background=False`, `stream=False`, and `delivery="inline"` to receive the completed video directly. Application job IDs and status polling remain available.
+- Large videos, especially 1080p / 4K, may exceed inline response size limits. Service-hosted URI downloads require `STORE=true`; size-limit errors never trigger an automatic switch to storage.
+- Stateless results disable ID-based video extension because conversation history is not retained by the API. `STORE=true` enables API background execution, URI downloads for 1080p / 4K, and ID-based extension; requests and responses are stored in AI Studio project logs.
+- Changing this setting does not delete existing AI Studio logs.
+
 ### Transparent PNG / Upscaling
 
 - Nano Banana 3 generation / editing offers Auto / Opaque / Transparent PNG backgrounds. The optional `background` form field accepts `AUTO` / `OPAQUE` / `TRANSPARENT`, defaulting to `AUTO`. Omitting it during a same-model edit inherits the previous background setting.

@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import tempfile
@@ -517,6 +518,10 @@ class OpenAIImageEndpointTests(unittest.IsolatedAsyncioTestCase):
 
 
 class OmniVideoModelTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(app.os.environ))
+        app.os.environ.pop("STORE", None)
+
     def test_omni_default_model_and_pricing_updated_to_12_flash(self):
         self.assertEqual(app.OMNI_MODEL, "gemini-omni-1.2-flash")
         self.assertEqual(app.VIDEO_DEFAULT_MODEL, "gemini-omni-1.2-flash")
@@ -547,7 +552,10 @@ class OmniVideoModelTests(unittest.TestCase):
         self.assertEqual(video_bytes, b"fake-mp4")
         kwargs = fake_client.interactions.create.call_args.kwargs
         self.assertEqual(kwargs["model"], "gemini-omni-1.2-flash")
-        self.assertTrue(kwargs["background"])
+        self.assertIs(kwargs["store"], False)
+        self.assertIs(kwargs["background"], False)
+        self.assertIs(kwargs["stream"], False)
+        fake_client.interactions.get.assert_not_called()
         self.assertEqual(kwargs["extra_body"]["response_format"], {
             "type": "video",
             "delivery": "inline",
@@ -565,12 +573,18 @@ class OmniVideoModelTests(unittest.TestCase):
                 app.validate_video_options(app.OMNI_MODEL, "720p", invalid)
                 self.assertEqual(ctx.exception.status_code, 400)
 
-    def test_installed_sdk_omni_background_request_and_result(self):
+    def test_installed_sdk_omni_storage_policy_and_result(self):
         def send(request, **_kwargs):
             body = json.loads(request.content)
             self.assertEqual(request.url.path, "/v1beta/interactions")
             self.assertEqual(body["model"], app.OMNI_MODEL)
-            self.assertTrue(body["background"])
+            self.assertIs(body["store"], expected_store)
+            self.assertIs(body["background"], expected_store)
+            self.assertFalse(body["stream"])
+            self.assertEqual(
+                body["response_format"]["delivery"],
+                "uri" if expected_store and resolution in {"1080p", "4k"} else "inline",
+            )
             self.assertEqual(body["response_format"]["duration"], "10s")
             self.assertEqual(body["input"][0]["type"], "user_input")
             self.assertEqual(body["input"][0]["content"][0]["type"], "image")
@@ -583,18 +597,91 @@ class OmniVideoModelTests(unittest.TestCase):
                     "data": base64.b64encode(b"fake-mp4").decode("ascii"),
                 }]}],
             })
+        for value, expected_store in (("false", False), ("invalid", False), (" TrUe ", True)):
+            for resolution in ("720p", "1080p", "4k"):
+                with (
+                    self.subTest(store=value, resolution=resolution),
+                    patch.dict(app.os.environ, {"GOOGLE_GENAI_API_VERSION": "v1", "STORE": value}),
+                    patch.object(httpx.Client, "send", side_effect=send) as transport,
+                ):
+                    result = app._generate_omni_video_sync(
+                        "waves", resolution, "16:9", input_images=[(b"input", "image/png")],
+                    )
+                    self.assertEqual(result, ("omni-job", b"fake-mp4"))
+                    self.assertEqual(transport.call_count, 1)
+
+    def test_stateless_request_rejects_extension_before_api_call(self):
+        with patch.object(app.genai, "Client") as client:
+            with self.assertRaises(HTTPException) as ctx:
+                app._generate_omni_video_sync(
+                    "continue", "720p", "16:9", previous_interaction_id="old-job",
+                )
+            self.assertEqual(ctx.exception.status_code, 400)
+            client.assert_not_called()
+
+    def test_stateless_request_does_not_poll_incomplete_response(self):
+        client = Mock()
+        client.interactions.create.return_value = SimpleNamespace(id="job", status="in_progress")
+        with patch.object(app.genai, "Client", return_value=client):
+            with self.assertRaisesRegex(RuntimeError, "incomplete response"):
+                app._generate_omni_video_sync("waves", "720p", "16:9")
+        client.interactions.get.assert_not_called()
+
+    def test_stored_request_preserves_background_polling(self):
+        client = Mock()
+        client.interactions.create.return_value = SimpleNamespace(id="job", status="in_progress")
+        client.interactions.get.return_value = SimpleNamespace(
+            id="job", status="completed",
+            output_video=SimpleNamespace(data=base64.b64encode(b"mp4").decode("ascii")),
+        )
         with (
-            patch.dict(app.os.environ, {"GOOGLE_GENAI_API_VERSION": "v1"}),
-            patch.object(httpx.Client, "send", side_effect=send) as transport,
+            patch.dict(app.os.environ, {"STORE": "true"}),
+            patch.object(app.genai, "Client", return_value=client),
+            patch.object(app.time, "sleep"),
         ):
-            result = app._generate_omni_video_sync(
-                "waves", "720p", "16:9", input_images=[(b"input", "image/png")],
-            )
-        self.assertEqual(result, ("omni-job", b"fake-mp4"))
-        self.assertEqual(transport.call_count, 1)
+            result = app._generate_omni_video_sync("continue", "720p", "16:9", previous_interaction_id="old-job")
+        self.assertEqual(result, ("job", b"mp4"))
+        self.assertTrue(client.interactions.create.call_args.kwargs["store"])
+        self.assertEqual(client.interactions.create.call_args.kwargs["previous_interaction_id"], "old-job")
+        client.interactions.get.assert_called_once_with(id="job", include_input=False)
 
 
 class OmniVideoEndpointTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stateless_video_results_disable_extension(self):
+        with (
+            patch.dict(app.os.environ, {"STORE": "false"}),
+            tempfile.TemporaryDirectory() as tmpdir,
+            patch.object(app, "OUTPUTS_DIR", Path(tmpdir)),
+            patch.object(app, "_generate_omni_video_sync", return_value=("job", b"mp4")) as generate,
+            patch.dict(app.video_objects_cache, {}, clear=True),
+            patch.dict(app.video_jobs, {}, clear=True),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app.app), base_url="http://test",
+            ) as client:
+                for endpoint in (
+                    "/api/text-to-video", "/api/image-to-video",
+                    "/api/video-jobs/text-to-video", "/api/video-jobs/image-to-video",
+                ):
+                    files = {"files": ("test.png", b"image", "image/png")} if "image-to-video" in endpoint else None
+                    response = await client.post(endpoint, data={"prompt": "waves"}, files=files)
+                    if "/video-jobs/" in endpoint:
+                        self.assertEqual(response.status_code, 202, response.text)
+                        await asyncio.gather(*app.video_job_tasks)
+                        job = await client.get(f"/api/video-jobs/{response.json()['job_id']}")
+                        self.assertEqual(job.json()["status"], "success", job.text)
+                        result = job.json()["result"]
+                    else:
+                        self.assertEqual(response.status_code, 200, response.text)
+                        result = response.json()
+                    self.assertFalse(result["can_extend"])
+                    self.assertIsNone(app.video_objects_cache[result["video_uuid"]]["interaction_id"])
+                    extension = await client.post(
+                        "/api/extend-video", data={"prompt": "continue", "video_uuid": result["video_uuid"]},
+                    )
+                    self.assertEqual(extension.status_code, 400, extension.text)
+                self.assertEqual(generate.call_count, 4)
+
     async def test_config_exposes_only_omni_and_rejects_retired_models(self):
         with patch.object(app, "_generate_omni_video_sync") as generate:
             async with httpx.AsyncClient(
@@ -636,6 +723,7 @@ class OmniVideoEndpointTests(unittest.IsolatedAsyncioTestCase):
             return f"omni-job-{len(captured_durations)}", b"fake-mp4-data"
 
         with (
+            patch.dict(app.os.environ, {"STORE": "true"}),
             tempfile.TemporaryDirectory() as tmpdir,
             patch.object(app, "OUTPUTS_DIR", Path(tmpdir)),
             patch.object(app, "_generate_omni_video_sync", side_effect=fake_omni_sync),

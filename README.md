@@ -196,6 +196,14 @@ start_server.bat
 - 이어서 편집할 때는 입력 이미지와 모델 응답의 `thought_signature`를 포함한 전체 대화 이력을 애플리케이션 메모리에서 재전송한다. 서버를 재시작하면 편집 세션이 초기화된다.
 - SDK 의존성은 `google-genai>=3.8.0,<4.0.0`이며, `uv.lock`에는 3.8.0을 고정한다.
 
+### 비디오 생성 요청
+
+- Text to Video / Image to Video에도 동일한 `STORE` 설정을 적용하며 기본값은 `false`이다. Interactions API는 `v1beta`를 사용한다.
+- 비저장 모드에서는 `store=False`, `background=False`, `stream=False`, `delivery="inline"`으로 호출하여 완료된 비디오를 직접 수신한다. 앱 자체의 작업 ID와 진행 상태 조회는 유지한다.
+- 큰 비디오, 특히 1080p / 4K는 inline 응답 크기 제한으로 실패할 수 있다. 서비스 제공 URI 다운로드에는 `STORE=true`가 필요하며, 크기 제한 오류가 발생해도 저장 모드로 자동 전환하지 않는다.
+- 비저장 결과는 서버에 대화 이력을 보관하지 않으므로 기존 ID 기반 비디오 연장 기능을 비활성화한다. `STORE=true`이면 API 백그라운드 실행, 1080p / 4K URI 다운로드와 ID 기반 연장을 사용하며 AI Studio 프로젝트 로그에 요청과 응답을 저장한다.
+- 설정 변경은 기존 AI Studio 로그를 삭제하지 않는다.
+
 ### 투명 PNG / 업스케일
 
 - Nano Banana 3의 이미지 생성 / 편집 설정에서 배경을 자동 / 불투명 / 투명 PNG로 선택한다. `background` Form 필드는 `AUTO` / `OPAQUE` / `TRANSPARENT`를 받으며 기본값은 `AUTO`이다. 같은 모델로 이어서 편집할 때 생략하면 이전 배경 옵션을 유지한다.
