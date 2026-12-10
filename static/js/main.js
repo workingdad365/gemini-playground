@@ -1208,7 +1208,9 @@ function displayResult(result, operation) {
                     </div>
                 `;
             } else {
-                const reason = t('result.omniMaxReached');
+                const reason = result.extension_unavailable_reason === 'storage_disabled'
+                    ? t('result.omniStorageDisabled')
+                    : t('result.omniMaxReached');
                 content += `
                     <div class="card mt-3">
                         <div class="card-header bg-warning text-dark">

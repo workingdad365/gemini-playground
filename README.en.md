@@ -202,6 +202,7 @@ To register it as a Windows service, NSSM (Non-Sucking Service Manager) is recom
 - With storage disabled, requests send `store=False`, `background=False`, `stream=False`, and `delivery="inline"` to receive the completed video directly. Application job IDs and status polling remain available.
 - Large videos, especially 1080p / 4K, may exceed inline response size limits. Service-hosted URI downloads require `STORE=true`; size-limit errors never trigger an automatic switch to storage.
 - Stateless results disable ID-based video extension because conversation history is not retained by the API. `STORE=true` enables API background execution, URI downloads for 1080p / 4K, and ID-based extension; requests and responses are stored in AI Studio project logs.
+- For a video generated without storage, the result panel explains how to set `STORE=true` in `.env`, restart the server, and generate a new video. The original video still cannot be extended.
 - Changing this setting does not delete existing AI Studio logs.
 
 ### Transparent PNG / Upscaling

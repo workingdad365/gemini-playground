@@ -797,7 +797,11 @@ async def generate_omni_video(
     (OUTPUTS_DIR / output_filename).write_bytes(video_bytes)
     video_uuid = str(uuid.uuid4())
     store = os.getenv("STORE", "false").strip().lower() == "true"
-    can_extend = store and duration_seconds <= OMNI_MAX_EXTENDABLE_INPUT_SECONDS
+    extension_unavailable_reason = None
+    if not store:
+        extension_unavailable_reason = "storage_disabled"
+    elif duration_seconds > OMNI_MAX_EXTENDABLE_INPUT_SECONDS:
+        extension_unavailable_reason = "limit_reached"
     video_objects_cache[video_uuid] = {
         "interaction_id": interaction_id if store else None,
         "model": OMNI_MODEL,
@@ -813,7 +817,8 @@ async def generate_omni_video(
         "model": OMNI_MODEL,
         "duration_seconds": duration_seconds,
         "extension_count": 0,
-        "can_extend": can_extend,
+        "can_extend": extension_unavailable_reason is None,
+        "extension_unavailable_reason": extension_unavailable_reason,
         "cumulative_duration_seconds": duration_seconds,
     })
 
@@ -2344,6 +2349,7 @@ async def extend_video(
             "model": OMNI_MODEL,
             "extension_count": extension_count,
             "can_extend": can_extend,
+            "extension_unavailable_reason": None if can_extend else "limit_reached",
             "cumulative_duration_seconds": new_cumulative_duration,
         })
     except HTTPException:

@@ -675,6 +675,7 @@ class OmniVideoEndpointTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(response.status_code, 200, response.text)
                         result = response.json()
                     self.assertFalse(result["can_extend"])
+                    self.assertEqual(result["extension_unavailable_reason"], "storage_disabled")
                     self.assertIsNone(app.video_objects_cache[result["video_uuid"]]["interaction_id"])
                     extension = await client.post(
                         "/api/extend-video", data={"prompt": "continue", "video_uuid": result["video_uuid"]},
@@ -758,6 +759,7 @@ class OmniVideoEndpointTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(payload_init["duration_seconds"], 15)
                 self.assertEqual(payload_init["cumulative_duration_seconds"], 15)
                 self.assertTrue(payload_init["can_extend"])
+                self.assertIsNone(payload_init["extension_unavailable_reason"])
 
                 # 1차 연장 (+10초 -> 누적 25초, 추가 연장 가능)
                 resp_ext1 = await client.post(
@@ -773,6 +775,7 @@ class OmniVideoEndpointTests(unittest.IsolatedAsyncioTestCase):
                 payload_ext1 = resp_ext1.json()
                 self.assertEqual(payload_ext1["cumulative_duration_seconds"], 25)
                 self.assertTrue(payload_ext1["can_extend"])
+                self.assertIsNone(payload_ext1["extension_unavailable_reason"])
 
                 # 2차 연장 (+10초 -> 누적 35초, 입력 30초 초과로 추가 연장 불가)
                 resp_ext2 = await client.post(
@@ -788,6 +791,7 @@ class OmniVideoEndpointTests(unittest.IsolatedAsyncioTestCase):
                 payload_ext2 = resp_ext2.json()
                 self.assertEqual(payload_ext2["cumulative_duration_seconds"], 35)
                 self.assertFalse(payload_ext2["can_extend"])
+                self.assertEqual(payload_ext2["extension_unavailable_reason"], "limit_reached")
 
                 # 3차 연장 시도 시 400 차단
                 resp_ext3 = await client.post(
