@@ -199,7 +199,7 @@ start_server.bat
 ### 비디오 생성 요청
 
 - Text to Video / Image to Video에도 동일한 `STORE` 설정을 적용하며 기본값은 `false`이다. Interactions API는 `v1beta`를 사용한다.
-- 비저장 모드에서는 `store=False`, `background=False`, `stream=False`, `delivery="inline"`으로 호출하여 완료된 비디오를 직접 수신한다. 앱 자체의 작업 ID와 진행 상태 조회는 유지한다.
+- 비저장 모드에서는 `store=False`, `background=False`, `stream=False`, `delivery="inline"`으로 호출한다. Gemini 작업 ID 없이도 완료 응답에 포함된 비디오를 저장하며, 화면에서는 앱 자체의 작업 ID로 진행 상태를 조회한다.
 - 큰 비디오, 특히 1080p / 4K는 inline 응답 크기 제한으로 실패할 수 있다. 서비스 제공 URI 다운로드에는 `STORE=true`가 필요하며, 크기 제한 오류가 발생해도 저장 모드로 자동 전환하지 않는다.
 - 비저장 결과는 서버에 대화 이력을 보관하지 않으므로 기존 ID 기반 비디오 연장 기능을 비활성화한다. `STORE=true`이면 API 백그라운드 실행, 1080p / 4K URI 다운로드와 ID 기반 연장을 사용하며 AI Studio 프로젝트 로그에 요청과 응답을 저장한다.
 - 비저장 모드의 결과 화면에는 `.env`에 `STORE=true`를 지정하고 서버를 재시작한 뒤 새 비디오를 생성하라는 안내가 표시된다. 이미 비저장 모드로 생성한 비디오는 연장할 수 없다.

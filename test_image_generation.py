@@ -548,7 +548,7 @@ class OmniVideoModelTests(unittest.TestCase):
                 aspect_ratio="16:9",
             )
 
-        self.assertEqual(interaction_id, "omni-job-1")
+        self.assertIsNone(interaction_id)
         self.assertEqual(video_bytes, b"fake-mp4")
         kwargs = fake_client.interactions.create.call_args.kwargs
         self.assertEqual(kwargs["model"], "gemini-omni-1.2-flash")
@@ -590,7 +590,8 @@ class OmniVideoModelTests(unittest.TestCase):
             self.assertEqual(body["input"][0]["content"][0]["type"], "image")
             self.assertEqual(body["input"][0]["content"][0]["data"], base64.b64encode(b"input").decode("ascii"))
             return httpx.Response(200, request=request, json={
-                "id": "omni-job", "object": "interaction", "status": "completed",
+                **({"id": "omni-job"} if expected_store else {}),
+                "object": "interaction", "status": "completed",
                 "model": app.OMNI_MODEL,
                 "steps": [{"type": "model_output", "content": [{
                     "type": "video", "mime_type": "video/mp4",
@@ -607,7 +608,7 @@ class OmniVideoModelTests(unittest.TestCase):
                     result = app._generate_omni_video_sync(
                         "waves", resolution, "16:9", input_images=[(b"input", "image/png")],
                     )
-                    self.assertEqual(result, ("omni-job", b"fake-mp4"))
+                    self.assertEqual(result, ("omni-job" if expected_store else None, b"fake-mp4"))
                     self.assertEqual(transport.call_count, 1)
 
     def test_stateless_request_rejects_extension_before_api_call(self):
@@ -621,9 +622,25 @@ class OmniVideoModelTests(unittest.TestCase):
 
     def test_stateless_request_does_not_poll_incomplete_response(self):
         client = Mock()
-        client.interactions.create.return_value = SimpleNamespace(id="job", status="in_progress")
+        client.interactions.create.return_value = SimpleNamespace(status="in_progress")
         with patch.object(app.genai, "Client", return_value=client):
             with self.assertRaisesRegex(RuntimeError, "incomplete response"):
+                app._generate_omni_video_sync("waves", "720p", "16:9")
+        client.interactions.get.assert_not_called()
+
+    def test_stateless_completed_response_still_requires_video(self):
+        client = Mock()
+        client.interactions.create.return_value = SimpleNamespace(status="completed", output_video=None)
+        with patch.object(app.genai, "Client", return_value=client):
+            with self.assertRaisesRegex(RuntimeError, "no video data"):
+                app._generate_omni_video_sync("waves", "720p", "16:9")
+        client.interactions.get.assert_not_called()
+
+    def test_stored_request_rejects_missing_interaction_id(self):
+        client = Mock()
+        client.interactions.create.return_value = SimpleNamespace(status="in_progress", id="")
+        with patch.dict(app.os.environ, {"STORE": "true"}), patch.object(app.genai, "Client", return_value=client):
+            with self.assertRaisesRegex(RuntimeError, "interaction ID"):
                 app._generate_omni_video_sync("waves", "720p", "16:9")
         client.interactions.get.assert_not_called()
 
@@ -648,11 +665,15 @@ class OmniVideoModelTests(unittest.TestCase):
 
 class OmniVideoEndpointTests(unittest.IsolatedAsyncioTestCase):
     async def test_stateless_video_results_disable_extension(self):
+        gemini = Mock()
+        gemini.interactions.create.return_value = SimpleNamespace(
+            status="completed", output_video=SimpleNamespace(data=base64.b64encode(b"mp4").decode("ascii")),
+        )
         with (
             patch.dict(app.os.environ, {"STORE": "false"}),
             tempfile.TemporaryDirectory() as tmpdir,
             patch.object(app, "OUTPUTS_DIR", Path(tmpdir)),
-            patch.object(app, "_generate_omni_video_sync", return_value=("job", b"mp4")) as generate,
+            patch.object(app.genai, "Client", return_value=gemini),
             patch.dict(app.video_objects_cache, {}, clear=True),
             patch.dict(app.video_jobs, {}, clear=True),
         ):
@@ -676,12 +697,14 @@ class OmniVideoEndpointTests(unittest.IsolatedAsyncioTestCase):
                         result = response.json()
                     self.assertFalse(result["can_extend"])
                     self.assertEqual(result["extension_unavailable_reason"], "storage_disabled")
+                    self.assertEqual((Path(tmpdir) / Path(result["output_file"]).name).read_bytes(), b"mp4")
                     self.assertIsNone(app.video_objects_cache[result["video_uuid"]]["interaction_id"])
                     extension = await client.post(
                         "/api/extend-video", data={"prompt": "continue", "video_uuid": result["video_uuid"]},
                     )
                     self.assertEqual(extension.status_code, 400, extension.text)
-                self.assertEqual(generate.call_count, 4)
+                self.assertEqual(gemini.interactions.create.call_count, 4)
+                gemini.interactions.get.assert_not_called()
 
     async def test_config_exposes_only_omni_and_rejects_retired_models(self):
         with patch.object(app, "_generate_omni_video_sync") as generate:
