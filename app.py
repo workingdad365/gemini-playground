@@ -685,7 +685,7 @@ def _generate_omni_video_sync(
     """
     client = genai.Client(
         api_key=gemini_api_key,
-        http_options=types.HttpOptions(timeout=OMNI_REQUEST_TIMEOUT_MS),
+        http_options=types.HttpOptions(api_version="v1beta", timeout=OMNI_REQUEST_TIMEOUT_MS),
     )
     interaction_input: str | list[dict] = prompt
     if input_images:

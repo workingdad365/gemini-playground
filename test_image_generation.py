@@ -568,10 +568,13 @@ class OmniVideoModelTests(unittest.TestCase):
     def test_installed_sdk_omni_background_request_and_result(self):
         def send(request, **_kwargs):
             body = json.loads(request.content)
-            self.assertTrue(request.url.path.endswith("/interactions"))
+            self.assertEqual(request.url.path, "/v1beta/interactions")
             self.assertEqual(body["model"], app.OMNI_MODEL)
             self.assertTrue(body["background"])
             self.assertEqual(body["response_format"]["duration"], "10s")
+            self.assertEqual(body["input"][0]["type"], "user_input")
+            self.assertEqual(body["input"][0]["content"][0]["type"], "image")
+            self.assertEqual(body["input"][0]["content"][0]["data"], base64.b64encode(b"input").decode("ascii"))
             return httpx.Response(200, request=request, json={
                 "id": "omni-job", "object": "interaction", "status": "completed",
                 "model": app.OMNI_MODEL,
@@ -581,11 +584,12 @@ class OmniVideoModelTests(unittest.TestCase):
                 }]}],
             })
         with (
+            patch.dict(app.os.environ, {"GOOGLE_GENAI_API_VERSION": "v1"}),
             patch.object(httpx.Client, "send", side_effect=send) as transport,
-            genai.Client(api_key="test-only") as client,
-            patch.object(app.genai, "Client", return_value=client),
         ):
-            result = app._generate_omni_video_sync("waves", "720p", "16:9")
+            result = app._generate_omni_video_sync(
+                "waves", "720p", "16:9", input_images=[(b"input", "image/png")],
+            )
         self.assertEqual(result, ("omni-job", b"fake-mp4"))
         self.assertEqual(transport.call_count, 1)
 
